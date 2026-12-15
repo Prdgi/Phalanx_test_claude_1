@@ -28,6 +28,7 @@ inline constexpr std::string_view framework_submitter = "phalanx";
 enum class RefusalReason {
     Stopping,     ///< The instance is stopping and accepts no new commands.
     ReservedPath, ///< The path is under the reserved diagnostics prefix.
+    QueueFull,    ///< The queue already holds as many waiting commands as the instance allows.
 };
 
 /// What a failure diagnostic reports: one failure mark on one command.

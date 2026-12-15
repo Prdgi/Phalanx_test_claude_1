@@ -21,7 +21,8 @@ namespace {
 
 constexpr std::array stage_names{std::string_view{"Gate"}, std::string_view{"Prepare"},
                                  std::string_view{"Handle"}, std::string_view{"Conclude"}};
-constexpr std::array refusal_names{std::string_view{"Stopping"}, std::string_view{"ReservedPath"}};
+constexpr std::array refusal_names{std::string_view{"Stopping"}, std::string_view{"ReservedPath"},
+                                   std::string_view{"QueueFull"}};
 
 class Writer {
 public:

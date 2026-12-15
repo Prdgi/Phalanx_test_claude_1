@@ -219,7 +219,7 @@ TEST_CASE("an observer can submit a command, which is queued rather than run ins
     CHECK(log == std::vector<std::string>{"first starts", "first ends", "second"});
 }
 
-TEST_CASE("an instance with waiting commands can be destroyed without processing them",
+TEST_CASE("destroying an instance with waiting commands and no handover runs them all",
           "[queue][shutdown]") {
     Signal started;
     Signal release;
@@ -237,9 +237,9 @@ TEST_CASE("an instance with waiting commands can be destroyed without processing
         REQUIRE(started.wait());
         submit(client, "/job");
         release.raise();
-        // Destroying lets the running command finish; the waiting one may be dropped.
+        // Destroying lets the running command finish, then runs the waiting one.
     }
-    CHECK(finished >= 1);
+    CHECK(finished == 2);
 }
 
 TEST_CASE("an observer that throws on a worker leaves a failure mark and the worker carries on",

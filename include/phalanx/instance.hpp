@@ -1,10 +1,12 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "phalanx/command.hpp"
 #include "phalanx/diagnostics.hpp"
@@ -35,7 +37,29 @@ struct InstanceOptions {
     /// The number of worker threads that take commands from the queue; at least one is used.
     /// Zero, the default, means one per hardware thread.
     std::size_t workers = 0;
+    /// The most commands that may wait in the queue; a module's submission beyond it is
+    /// refused as QueueFull. Commands being run do not count. Zero, the default, means no
+    /// limit. The framework's own diagnostics are never refused, so they may exceed it.
+    std::size_t queue_capacity = 0;
 };
+
+/// A command that was accepted but never started, handed over when its instance stopped.
+///
+/// It owns copies of everything its observers would have seen, so the receiver can persist it
+/// or drop it after the instance is gone.
+struct UnstartedCommand {
+    std::string path;
+    std::vector<std::byte> payload;
+    CommandId id;
+    std::string submitter;
+    Priority requested_priority = Priority::Normal;
+    Priority priority = Priority::Normal;
+    std::string serial_key;
+};
+
+/// Receives the commands still waiting when an instance stops, in the order workers would have
+/// taken them: highest priority first, first-in-first-out within a priority.
+using Handover = std::function<void(std::vector<UnstartedCommand>)>;
 
 /// What a module is permitted to do in its instance, set by whoever spawns the instance.
 ///
@@ -68,10 +92,11 @@ public:
     /// is copied and conveyed to observers unchanged. A command with no matching observer is
     /// not an error.
     ///
-    /// A command is refused if the instance is stopping, or if `path` is under the reserved
-    /// diagnostics prefix. Every refusal while the instance is running also emits a refusal
-    /// diagnostic; a refusal because the instance is stopping emits none, since nothing more
-    /// can be queued.
+    /// A command is refused if the instance is stopping, if the queue is at its capacity, or if
+    /// `path` is under the reserved diagnostics prefix, checked in that order. A reserved-path
+    /// refusal also emits a refusal diagnostic. Refusals because the instance is stopping or
+    /// the queue is full emit none, since queuing a diagnostic would defeat the refusal; the
+    /// returned reason is the only report.
     ///
     /// The command is queued at `priority`, clamped to this module's manifest ceiling; both
     /// the request and the clamped priority appear in its metadata.
@@ -108,8 +133,7 @@ class Instance {
 public:
     explicit Instance(InstanceOptions options = {});
 
-    /// Stops the instance: refuses new commands, lets every worker finish the command it is
-    /// running, and drops the commands still waiting in the queue.
+    /// Stops the instance, as stop() does. An exception from the handover is swallowed.
     ~Instance();
     Instance(const Instance&) = delete;
     Instance& operator=(const Instance&) = delete;
@@ -127,6 +151,22 @@ public:
     ///
     /// For hosts and tests. Must not be called from an observer, which would wait on itself.
     void wait_until_idle();
+
+    /// Sets who receives the commands still waiting when the instance stops: normally the
+    /// core module that persists or drops them. Replaces any earlier receiver.
+    void set_handover(Handover handover);
+
+    /// Stops the instance, losing no accepted command:
+    ///
+    /// 1. Refuses every new submission as Stopping.
+    /// 2. Lets every worker finish the command it is running. Diagnostics those commands emit
+    ///    are still queued.
+    /// 3. With a handover set, calls it once, on this thread, with every command still waiting.
+    ///    Without one, the workers first run the queue until it is empty.
+    ///
+    /// Returns when the workers have stopped and the handover has returned. Later calls do
+    /// nothing. Must not be called from an observer, which would wait on itself.
+    void stop();
 
 private:
     friend class Module;

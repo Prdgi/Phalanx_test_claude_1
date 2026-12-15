@@ -50,6 +50,14 @@ public:
                            [](const auto& line) { return line.empty(); });
     }
 
+    [[nodiscard]] std::size_t size() const noexcept {
+        std::size_t total = 0;
+        for (const auto& line : lines_) {
+            total += line.size();
+        }
+        return total;
+    }
+
     void push(QueuedCommand command) {
         lines_[static_cast<std::size_t>(command.priority)].push_back(std::move(command));
     }
@@ -175,7 +183,7 @@ struct Instance::Impl {
     static constexpr std::string_view unknown_exception_reason =
         "observer threw an exception that is not a std::exception";
 
-    explicit Impl(InstanceOptions options) {
+    explicit Impl(InstanceOptions options) : capacity(options.queue_capacity) {
         std::size_t count = options.workers;
         if (count == 0) {
             count = std::thread::hardware_concurrency();
@@ -208,7 +216,17 @@ struct Instance::Impl {
     std::unordered_set<std::string> busy_keys;
     std::size_t unfinished = 0;
     std::uint64_t last_id = 0;
+    // Waiting commands beyond which modules' submissions are refused; zero means no limit.
+    const std::size_t capacity;
+    Handover handover;
+    // Set once stop begins: modules' submissions are refused from then on.
     bool stopping = false;
+    // Whether the waiting commands go to the handover at stop, rather than being run.
+    bool handing_over = false;
+
+    // Serialises stop(), so concurrent or repeated calls stop the instance once.
+    std::mutex stop_mutex;
+    bool stopped = false;
 
     // Declared last so the workers start after, and are joined before, everything they use.
     std::vector<std::thread> workers;
@@ -241,8 +259,8 @@ struct Instance::Impl {
         if (in_subtree(diagnostics_prefix, path)) {
             {
                 const std::scoped_lock lock{queue_mutex};
-                if (stopping) {
-                    return refused(RefusalReason::Stopping);
+                if (const auto reason = refusal_reason()) {
+                    return refused(*reason);
                 }
             }
             emit(refusal_diagnostic_path,
@@ -259,43 +277,63 @@ struct Instance::Impl {
                               requested,
                               priority,
                               std::string{serial_key}};
-        if (const auto id = enqueue(std::move(command))) {
-            return {SubmitOutcome::Accepted, *id};
+        CommandId id;
+        {
+            const std::scoped_lock lock{queue_mutex};
+            if (const auto reason = refusal_reason()) {
+                return refused(*reason);
+            }
+            id = push(std::move(command));
         }
-        return refused(RefusalReason::Stopping);
+        queue_ready.notify_one();
+        return {SubmitOutcome::Accepted, id};
     }
 
     static Submission refused(RefusalReason reason) { return {SubmitOutcome::Refused, {}, reason}; }
 
-    /// Queues a diagnostic the framework submits itself, bypassing the reserved-prefix check.
-    /// Dropped if the instance is stopping.
-    void emit(std::string_view path, std::vector<std::byte> payload, Priority priority) {
-        enqueue({std::string{path},
-                 std::move(payload),
-                 std::string{framework_submitter},
-                 {},
-                 priority,
-                 priority,
-                 {}});
+    /// Why a module's submission would be refused now, or nothing if it would be accepted.
+    /// Needs queue_mutex held.
+    [[nodiscard]] std::optional<RefusalReason> refusal_reason() const {
+        if (stopping) {
+            return RefusalReason::Stopping;
+        }
+        if (capacity != 0 && queue.size() >= capacity) {
+            return RefusalReason::QueueFull;
+        }
+        return std::nullopt;
     }
 
-    /// Stamps an id on `command` and queues it, or returns nothing if the instance is stopping.
-    std::optional<CommandId> enqueue(QueuedCommand command) {
-        CommandId id;
+    /// Queues a diagnostic the framework submits itself. It bypasses the reserved-prefix check
+    /// and the queue's capacity, and is queued even while the instance stops, so that it is
+    /// run or handed over rather than lost.
+    void emit(std::string_view path, std::vector<std::byte> payload, Priority priority) {
         {
             const std::scoped_lock lock{queue_mutex};
-            if (stopping) {
-                return std::nullopt;
-            }
-            // Stamped under the lock, so ids rise in queue order.
-            id = CommandId{++last_id};
-            command.id = id;
-            queue.push(std::move(command));
-            ++unfinished;
+            push({std::string{path},
+                  std::move(payload),
+                  std::string{framework_submitter},
+                  {},
+                  priority,
+                  priority,
+                  {}});
         }
         queue_ready.notify_one();
+    }
+
+    /// Stamps an id on `command` and queues it. Needs queue_mutex held, so ids rise in queue
+    /// order.
+    CommandId push(QueuedCommand command) {
+        const CommandId id{++last_id};
+        command.id = id;
+        queue.push(std::move(command));
+        ++unfinished;
         return id;
     }
+
+    /// True once a worker should stop taking commands: the instance is stopping and the
+    /// waiting commands go to the handover, or there are none left to run. Needs queue_mutex
+    /// held.
+    [[nodiscard]] bool workers_done() const { return stopping && (handing_over || queue.empty()); }
 
     /// A worker's loop: take the next command by priority and run it, until the instance stops.
     void work() {
@@ -303,9 +341,9 @@ struct Instance::Impl {
             QueuedCommand command;
             {
                 std::unique_lock lock{queue_mutex};
-                queue_ready.wait(lock,
-                                 [this] { return stopping || queue.has_runnable(busy_keys); });
-                if (stopping) {
+                queue_ready.wait(
+                    lock, [this] { return workers_done() || queue.has_runnable(busy_keys); });
+                if (workers_done()) {
                     return;
                 }
                 command = queue.take(busy_keys);
@@ -326,9 +364,10 @@ struct Instance::Impl {
                     idle.notify_all();
                 }
             }
-            // A command waiting on the freed key may now run on another worker.
-            if (freed_key) {
-                queue_ready.notify_one();
+            // A command waiting on the freed key may now run on another worker. While draining,
+            // a worker waiting for the queue to empty must see that it has.
+            if (freed_key || draining()) {
+                queue_ready.notify_all();
             }
         }
     }
@@ -358,18 +397,49 @@ struct Instance::Impl {
         }
     }
 
-    /// Refuses new commands, waits for every worker to finish the command it is running, and
-    /// leaves the rest in the queue to be dropped. Safe to call more than once.
+    [[nodiscard]] bool draining() {
+        const std::scoped_lock lock{queue_mutex};
+        return stopping;
+    }
+
+    /// Refuses new commands, lets every worker finish, then hands over what is still waiting.
+    /// See Instance::stop.
     void stop() {
+        const std::scoped_lock stop_lock{stop_mutex};
+        if (stopped) {
+            return;
+        }
         {
             const std::scoped_lock lock{queue_mutex};
             stopping = true;
+            handing_over = static_cast<bool>(handover);
         }
         queue_ready.notify_all();
         for (auto& worker : workers) {
             if (worker.joinable()) {
                 worker.join();
             }
+        }
+
+        std::vector<UnstartedCommand> unstarted;
+        Handover receiver;
+        {
+            const std::scoped_lock lock{queue_mutex};
+            // No worker runs now, so no serial key is busy.
+            while (!queue.empty()) {
+                QueuedCommand command = queue.take({});
+                unstarted.push_back({std::move(command.path), std::move(command.payload),
+                                     command.id, std::move(command.submitter),
+                                     command.requested_priority, command.priority,
+                                     std::move(command.serial_key)});
+            }
+            unfinished = 0;
+            receiver = handover;
+        }
+        idle.notify_all();
+        stopped = true;
+        if (!unstarted.empty()) {
+            receiver(std::move(unstarted));
         }
     }
 
@@ -397,6 +467,19 @@ Instance::Instance(InstanceOptions options) : impl_(std::make_unique<Impl>(optio
 
 // Stopped while impl_ is still whole, because a running observer may call back into it.
 Instance::~Instance() {
+    try {
+        impl_->stop();
+    } catch (...) {
+        // A destructor must not throw; the handover's failure has nowhere to go.
+    }
+}
+
+void Instance::set_handover(Handover handover) {
+    const std::scoped_lock lock{impl_->queue_mutex};
+    impl_->handover = std::move(handover);
+}
+
+void Instance::stop() {
     impl_->stop();
 }
 
