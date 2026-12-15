@@ -33,7 +33,7 @@ enum class Priority {
 /// The entries a command carries beside its payload.
 ///
 /// The framework stamps a unique id, the submitting module and the priority the command was
-/// queued at. The submitter sets the priority it requested.
+/// queued at. The submitter sets the priority it requested and an optional serial key.
 struct Metadata {
     CommandId id;
     std::string_view submitter;
@@ -42,6 +42,9 @@ struct Metadata {
     /// The priority the command was queued at: the request, clamped to the submitting module's
     /// ceiling. Lower than `requested_priority` only if the request was clamped.
     Priority priority = Priority::Normal;
+    /// The serial key the submitter set, or empty for none. Commands sharing a key never run
+    /// at the same time.
+    std::string_view serial_key;
 };
 
 /// The named steps of command processing, in the fixed order they run.
