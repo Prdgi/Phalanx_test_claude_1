@@ -9,3 +9,8 @@ add_executable(phalanx_behaviour_stages stage_routing_test.cpp)
 target_link_libraries(phalanx_behaviour_stages PRIVATE
   phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
 catch_discover_tests(phalanx_behaviour_stages)
+
+add_executable(phalanx_behaviour_queue worker_queue_test.cpp)
+target_link_libraries(phalanx_behaviour_queue PRIVATE
+  phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
+catch_discover_tests(phalanx_behaviour_queue)

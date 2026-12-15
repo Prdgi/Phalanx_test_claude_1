@@ -21,8 +21,10 @@ struct RunLog {
     }
 };
 
-void submit(phalanx::Module& module, std::string_view path) {
+// Submits and waits for the command to finish, so each test sees one command at a time.
+void submit(phalanx::Instance& instance, phalanx::Module& module, std::string_view path) {
     module.submit(path, std::span<const std::byte>{});
+    instance.wait_until_idle();
 }
 
 } // namespace
@@ -34,9 +36,9 @@ TEST_CASE("an observer on a path receives commands for its whole subtree", "[rou
     RunLog log;
     chat.observe(Stage::Handle, "/chat", log.record("/chat"));
 
-    submit(chat, "/chat");
-    submit(chat, "/chat/say");
-    submit(chat, "/chat/say/loud");
+    submit(instance, chat, "/chat");
+    submit(instance, chat, "/chat/say");
+    submit(instance, chat, "/chat/say/loud");
 
     CHECK(log.entries == std::vector<std::string>{"/chat", "/chat", "/chat"});
 }
@@ -48,8 +50,8 @@ TEST_CASE("an observer on the root path receives every command", "[routing]") {
     RunLog log;
     audit.observe(Stage::Conclude, "/", log.record("root"));
 
-    submit(audit, "/chat/say");
-    submit(audit, "/store");
+    submit(instance, audit, "/chat/say");
+    submit(instance, audit, "/store");
 
     CHECK(log.entries == std::vector<std::string>{"root", "root"});
 }
@@ -62,8 +64,8 @@ TEST_CASE("subtree matching is by whole path segments", "[routing]") {
     chat.observe(Stage::Handle, "/chat", log.record("/chat"));
     chat.observe(Stage::Handle, "/chat/say", log.record("/chat/say"));
 
-    submit(chat, "/chatter");
-    submit(chat, "/chat/sayings");
+    submit(instance, chat, "/chatter");
+    submit(instance, chat, "/chat/sayings");
 
     CHECK(log.entries == std::vector<std::string>{"/chat"});
 }
@@ -75,7 +77,7 @@ TEST_CASE("an observer on a descendant does not receive commands for its ancesto
     RunLog log;
     chat.observe(Stage::Handle, "/chat/say", log.record("/chat/say"));
 
-    submit(chat, "/chat");
+    submit(instance, chat, "/chat");
 
     CHECK(log.entries.empty());
 }
@@ -88,10 +90,10 @@ TEST_CASE("path segments are literal, never patterns", "[routing]") {
     chat.observe(Stage::Handle, "/chat/*", log.record("star"));
     chat.observe(Stage::Handle, "/chat/?", log.record("question"));
 
-    submit(chat, "/chat/say");
+    submit(instance, chat, "/chat/say");
     CHECK(log.entries.empty());
 
-    submit(chat, "/chat/*");
+    submit(instance, chat, "/chat/*");
     CHECK(log.entries == std::vector<std::string>{"star"});
 }
 
@@ -106,7 +108,7 @@ TEST_CASE("stages run in the fixed order Gate, Prepare, Handle, Conclude", "[sta
     chat.observe(Stage::Gate, "/chat", log.record("Gate"));
     chat.observe(Stage::Prepare, "/chat", log.record("Prepare"));
 
-    submit(chat, "/chat");
+    submit(instance, chat, "/chat");
 
     CHECK(log.entries == std::vector<std::string>{"Gate", "Prepare", "Handle", "Conclude"});
 }
@@ -122,7 +124,7 @@ TEST_CASE("within a stage, ancestor observers run before descendant observers", 
     chat.observe(Stage::Handle, "/chat", log.record("/chat"));
     chat.observe(Stage::Handle, "/", log.record("/"));
 
-    submit(chat, "/chat/say/loud");
+    submit(instance, chat, "/chat/say/loud");
 
     CHECK(log.entries == std::vector<std::string>{"/", "/chat", "/chat/say", "/chat/say/loud"});
 }
@@ -135,7 +137,7 @@ TEST_CASE("stage order outranks path depth", "[stages]") {
     chat.observe(Stage::Prepare, "/", log.record("Prepare at root"));
     chat.observe(Stage::Gate, "/chat/say/loud", log.record("Gate deep"));
 
-    submit(chat, "/chat/say/loud");
+    submit(instance, chat, "/chat/say/loud");
 
     CHECK(log.entries == std::vector<std::string>{"Gate deep", "Prepare at root"});
 }
@@ -149,7 +151,7 @@ TEST_CASE("observers at the same depth and stage run in registration order", "[s
     second.observe(Stage::Handle, "/chat", log.record("second"));
     first.observe(Stage::Handle, "/chat", log.record("first"));
 
-    submit(first, "/chat");
+    submit(instance, first, "/chat");
 
     CHECK(log.entries == std::vector<std::string>{"second", "first"});
 }
@@ -163,7 +165,7 @@ TEST_CASE("run-before puts an observer ahead of the named module's observers", "
     store.observe(Stage::Handle, "/data", log.record("store"));
     cache.observe(Stage::Handle, "/data", log.record("cache"), {.run_before = {"store"}});
 
-    submit(store, "/data");
+    submit(instance, store, "/data");
 
     CHECK(log.entries == std::vector<std::string>{"cache", "store"});
 }
@@ -177,7 +179,7 @@ TEST_CASE("run-after puts an observer behind the named module's observers", "[st
     index.observe(Stage::Handle, "/data", log.record("index"), {.run_after = {"store"}});
     store.observe(Stage::Handle, "/data", log.record("store"));
 
-    submit(store, "/data");
+    submit(instance, store, "/data");
 
     CHECK(log.entries == std::vector<std::string>{"store", "index"});
 }
@@ -194,7 +196,7 @@ TEST_CASE("run-before and run-after chain across several modules", "[stages][ord
     b.observe(Stage::Handle, "/x", log.record("b"));
     a.observe(Stage::Handle, "/x", log.record("a"), {.run_before = {"b"}});
 
-    submit(a, "/x");
+    submit(instance, a, "/x");
 
     CHECK(log.entries == std::vector<std::string>{"a", "b", "c"});
 }
@@ -211,7 +213,7 @@ TEST_CASE("run-before and run-after do not cross stages or outrank path depth", 
     parent.observe(Stage::Handle, "/a", log.record("parent handle"));
     parent.observe(Stage::Gate, "/a/b", log.record("parent gate"));
 
-    submit(parent, "/a/b");
+    submit(instance, parent, "/a/b");
 
     CHECK(log.entries == std::vector<std::string>{"parent gate", "parent handle", "child"});
 }
@@ -225,7 +227,7 @@ TEST_CASE("an ordering cycle still runs every observer once", "[stages][order]")
     a.observe(Stage::Handle, "/x", log.record("a"), {.run_before = {"b"}});
     b.observe(Stage::Handle, "/x", log.record("b"), {.run_before = {"a"}});
 
-    submit(a, "/x");
+    submit(instance, a, "/x");
 
     // A cycle cannot be honoured; registration order breaks it.
     CHECK(log.entries == std::vector<std::string>{"a", "b"});
@@ -238,7 +240,7 @@ TEST_CASE("an ordering constraint naming an absent module is ignored", "[stages]
     RunLog log;
     a.observe(Stage::Handle, "/x", log.record("a"), {.run_after = {"nobody"}});
 
-    submit(a, "/x");
+    submit(instance, a, "/x");
 
     CHECK(log.entries == std::vector<std::string>{"a"});
 }
@@ -254,7 +256,7 @@ TEST_CASE("an observer registered during a stage runs in a later stage of the sa
         late.observe(Stage::Handle, "/x", log.record("handle"));
     });
 
-    submit(late, "/x");
+    submit(instance, late, "/x");
 
     CHECK(log.entries == std::vector<std::string>{"gate", "handle"});
 }

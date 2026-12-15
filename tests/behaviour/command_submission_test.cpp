@@ -2,7 +2,6 @@
 
 #include <array>
 #include <cstddef>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,6 +44,7 @@ TEST_CASE("a submitted command reaches the Handle observer on its exact path", "
                  [&](const phalanx::Command& command) { received.push_back(copy_of(command)); });
 
     client.submit("/chat/say", payload_of("hello"));
+    instance.wait_until_idle();
 
     REQUIRE(received.size() == 1);
     CHECK(received[0].path == "/chat/say");
@@ -59,6 +59,7 @@ TEST_CASE("an observer on another path does not receive the command", "[command]
                  [&](const phalanx::Command&) { ++calls; });
 
     chat.submit("/chat/say", payload_of("hello"));
+    instance.wait_until_idle();
 
     CHECK(calls == 0);
 }
@@ -74,8 +75,10 @@ TEST_CASE("the framework stamps each command's metadata with a unique id and its
     chat.observe(phalanx::Stage::Handle, "/chat/say",
                  [&](const phalanx::Command& command) { received.push_back(copy_of(command)); });
 
-    const auto first = client.submit("/chat/say", payload_of("one"));
-    const auto second = bot.submit("/chat/say", payload_of("two"));
+    const auto first = client.submit("/chat/say", payload_of("one")).id;
+    instance.wait_until_idle();
+    const auto second = bot.submit("/chat/say", payload_of("two")).id;
+    instance.wait_until_idle();
 
     REQUIRE(received.size() == 2);
     CHECK(received[0].submitter == "client");
@@ -89,9 +92,10 @@ TEST_CASE("a command with no matching observer is not an error", "[command]") {
     phalanx::Instance instance;
     auto client = instance.add_module("client");
 
-    std::optional<phalanx::CommandId> id;
-    REQUIRE_NOTHROW(id = client.submit("/nobody/listens", payload_of("hello")));
-    CHECK(id.has_value());
+    phalanx::Submission submission;
+    REQUIRE_NOTHROW(submission = client.submit("/nobody/listens", payload_of("hello")));
+    CHECK(submission.accepted());
+    REQUIRE_NOTHROW(instance.wait_until_idle());
 }
 
 TEST_CASE("the payload reaches the observer unchanged and uninterpreted", "[command][payload]") {
@@ -107,6 +111,7 @@ TEST_CASE("the payload reaches the observer unchanged and uninterpreted", "[comm
                   [&](const phalanx::Command& command) { received.push_back(copy_of(command)); });
 
     store.submit("/store/put", payload);
+    instance.wait_until_idle();
 
     REQUIRE(received.size() == 1);
     CHECK(received[0].payload == std::vector<std::byte>(payload.begin(), payload.end()));

@@ -2,8 +2,13 @@
 
 #include <algorithm>
 #include <array>
+#include <condition_variable>
+#include <deque>
 #include <map>
+#include <mutex>
+#include <shared_mutex>
 #include <stdexcept>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -18,6 +23,14 @@ struct Registration {
     std::string module;
     Observer observer;
     ObserverOrder order;
+};
+
+/// A command the framework has accepted, holding its own copy of everything an observer sees.
+struct QueuedCommand {
+    std::string path;
+    std::vector<std::byte> payload;
+    std::string submitter;
+    CommandId id;
 };
 
 constexpr std::array all_stages{Stage::Gate, Stage::Prepare, Stage::Handle, Stage::Conclude};
@@ -97,14 +110,47 @@ std::vector<const Registration*> order_tier(const std::vector<const Registration
 } // namespace
 
 struct Instance::Impl {
+    explicit Impl(InstanceOptions options) {
+        std::size_t count = options.workers;
+        if (count == 0) {
+            count = std::thread::hardware_concurrency();
+        }
+        count = std::max<std::size_t>(count, 1);
+        workers.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            workers.emplace_back([this] { work(); });
+        }
+    }
+
+    ~Impl() { stop(); }
+
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+    Impl(Impl&&) = delete;
+    Impl& operator=(Impl&&) = delete;
+
+    // Module names and observer registrations, read by workers and written by modules.
+    mutable std::shared_mutex registry_mutex;
     std::unordered_set<std::string> module_names;
     std::vector<Registration> registrations;
+
+    // The queue and the count of commands not yet finished (queued plus running).
+    std::mutex queue_mutex;
+    std::condition_variable queue_ready;
+    std::condition_variable idle;
+    std::deque<QueuedCommand> queue;
+    std::size_t unfinished = 0;
     std::uint64_t last_id = 0;
+    bool stopping = false;
+
+    // Declared last so the workers start after, and are joined before, everything they use.
+    std::vector<std::thread> workers;
 
     /// The observers for `path` in `stage`, in the order they run: shallower paths first, then
     /// run-before and run-after, then registration order. Copied, so an observer that
     /// registers while running cannot invalidate the list being walked.
     std::vector<Observer> resolve(Stage stage, std::string_view path) const {
+        const std::shared_lock lock{registry_mutex};
         std::map<std::size_t, std::vector<const Registration*>> tiers;
         for (const auto& registration : registrations) {
             if (registration.stage == stage && in_subtree(registration.path, path)) {
@@ -120,32 +166,96 @@ struct Instance::Impl {
         return observers;
     }
 
-    CommandId submit(std::string_view submitter, std::string_view path,
-                     std::span<const std::byte> payload) {
-        const CommandId id{++last_id};
+    Submission submit(std::string_view submitter, std::string_view path,
+                      std::span<const std::byte> payload) {
+        // Copy outside the lock; the framework owns the command's memory from here on.
+        QueuedCommand command{std::string{path},
+                              std::vector<std::byte>(payload.begin(), payload.end()),
+                              std::string{submitter},
+                              {}};
+        Submission submission;
+        {
+            const std::scoped_lock lock{queue_mutex};
+            if (stopping) {
+                return submission;
+            }
+            // Stamped under the lock, so ids rise in queue order.
+            command.id = CommandId{++last_id};
+            submission = {SubmitOutcome::Accepted, command.id};
+            queue.push_back(std::move(command));
+            ++unfinished;
+        }
+        queue_ready.notify_one();
+        return submission;
+    }
 
-        // The framework owns the command's memory for the duration of processing.
-        const std::string owned_path{path};
-        const std::vector<std::byte> owned_payload(payload.begin(), payload.end());
-        const std::string owned_submitter{submitter};
-        const Metadata metadata{id, owned_submitter};
-        const Command command{owned_path, owned_payload, metadata};
+    /// A worker's loop: take the oldest command and run it, until the instance stops.
+    void work() {
+        while (true) {
+            QueuedCommand command;
+            {
+                std::unique_lock lock{queue_mutex};
+                queue_ready.wait(lock, [this] { return stopping || !queue.empty(); });
+                if (stopping) {
+                    return;
+                }
+                command = std::move(queue.front());
+                queue.pop_front();
+            }
+            process(command);
+            {
+                const std::scoped_lock lock{queue_mutex};
+                --unfinished;
+                if (unfinished == 0) {
+                    idle.notify_all();
+                }
+            }
+        }
+    }
+
+    /// Runs one command's observers one after another, stage by stage.
+    void process(const QueuedCommand& queued) const {
+        const Metadata metadata{queued.id, queued.submitter};
+        const Command command{queued.path, queued.payload, metadata};
 
         // Each stage resolves its observers when it starts.
         for (const Stage stage : all_stages) {
-            for (const auto& observer : resolve(stage, owned_path)) {
+            for (const auto& observer : resolve(stage, queued.path)) {
                 observer(command);
             }
         }
-        return id;
+    }
+
+    /// Refuses new commands, waits for every worker to finish the command it is running, and
+    /// leaves the rest in the queue to be dropped. Safe to call more than once.
+    void stop() {
+        {
+            const std::scoped_lock lock{queue_mutex};
+            stopping = true;
+        }
+        queue_ready.notify_all();
+        for (auto& worker : workers) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+    }
+
+    void wait_until_idle() {
+        std::unique_lock lock{queue_mutex};
+        idle.wait(lock, [this] { return unfinished == 0; });
     }
 };
 
-Instance::Instance() : impl_(std::make_unique<Impl>()) {}
+Instance::Instance(InstanceOptions options) : impl_(std::make_unique<Impl>(options)) {}
 
-Instance::~Instance() = default;
+// Stopped while impl_ is still whole, because a running observer may call back into it.
+Instance::~Instance() {
+    impl_->stop();
+}
 
 Module Instance::add_module(std::string name) {
+    const std::scoped_lock lock{impl_->registry_mutex};
     if (!impl_->module_names.insert(name).second) {
         throw std::invalid_argument("a module named '" + name +
                                     "' is already registered in this instance");
@@ -153,15 +263,20 @@ Module Instance::add_module(std::string name) {
     return Module{*this, std::move(name)};
 }
 
+void Instance::wait_until_idle() {
+    impl_->wait_until_idle();
+}
+
 Module::Module(Instance& instance, std::string name)
     : instance_(&instance), name_(std::move(name)) {}
 
 void Module::observe(Stage stage, std::string path, Observer observer, ObserverOrder order) {
+    const std::scoped_lock lock{instance_->impl_->registry_mutex};
     instance_->impl_->registrations.push_back(
         {stage, std::move(path), name_, std::move(observer), std::move(order)});
 }
 
-CommandId Module::submit(std::string_view path, std::span<const std::byte> payload) {
+Submission Module::submit(std::string_view path, std::span<const std::byte> payload) {
     return instance_->impl_->submit(name_, path, payload);
 }
 

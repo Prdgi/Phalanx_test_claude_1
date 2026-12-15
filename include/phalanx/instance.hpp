@@ -12,6 +12,28 @@ namespace phalanx {
 
 class Instance;
 
+/// Whether the framework took a submitted command.
+enum class SubmitOutcome {
+    Accepted, ///< Queued for a worker; it will be processed.
+    Refused,  ///< Not queued; it will never be processed.
+};
+
+/// What submitting a command returns, immediately.
+struct Submission {
+    SubmitOutcome outcome = SubmitOutcome::Refused;
+    /// The unique id stamped on the command. Meaningful only if the command was accepted.
+    CommandId id{};
+
+    [[nodiscard]] bool accepted() const noexcept { return outcome == SubmitOutcome::Accepted; }
+};
+
+/// How an instance is set up when it is created.
+struct InstanceOptions {
+    /// The number of worker threads that take commands from the queue; at least one is used.
+    /// Zero, the default, means one per hardware thread.
+    std::size_t workers = 0;
+};
+
 /// A module's view of the instance it is registered in: it registers observers and submits
 /// commands. Every command it submits is stamped with this module's name.
 ///
@@ -29,11 +51,12 @@ public:
     /// on paths of the same depth, and registration order settles the rest.
     void observe(Stage stage, std::string path, Observer observer, ObserverOrder order = {});
 
-    /// Submits a command and returns the unique id the framework stamped on it.
+    /// Submits a command and returns at once, without waiting for it to be processed.
     ///
-    /// The payload is copied and conveyed to observers unchanged. A command with no matching
-    /// observer is not an error. Processing is synchronous for now.
-    CommandId submit(std::string_view path, std::span<const std::byte> payload);
+    /// An accepted command waits in the instance's queue until a worker takes it. The payload
+    /// is copied and conveyed to observers unchanged. A command with no matching observer is
+    /// not an error. A command submitted while the instance is stopping is refused.
+    Submission submit(std::string_view path, std::span<const std::byte> payload);
 
 private:
     friend class Instance;
@@ -44,9 +67,16 @@ private:
 };
 
 /// A running copy of the framework with its own set of registered modules.
+///
+/// Submitted commands wait in a queue that worker threads take first-in-first-out. One worker
+/// runs one command's observers one after another, so concurrency is across commands only:
+/// observers and module state they share must be thread-safe.
 class Instance {
 public:
-    Instance();
+    explicit Instance(InstanceOptions options = {});
+
+    /// Stops the instance: refuses new commands, lets every worker finish the command it is
+    /// running, and drops the commands still waiting in the queue.
     ~Instance();
     Instance(const Instance&) = delete;
     Instance& operator=(const Instance&) = delete;
@@ -57,6 +87,11 @@ public:
     ///
     /// Throws std::invalid_argument if a module with that name is already registered.
     Module add_module(std::string name);
+
+    /// Blocks until the queue is empty and no worker is running a command.
+    ///
+    /// For hosts and tests. Must not be called from an observer, which would wait on itself.
+    void wait_until_idle();
 
 private:
     friend class Module;
