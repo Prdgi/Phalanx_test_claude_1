@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -127,6 +128,11 @@ struct ModuleDefinition {
     /// name, with the state the old version's stop hook returned. Without it, start is called
     /// and the state is dropped.
     std::function<void(Module&, std::span<const std::byte>)> reload{};
+    /// Called once when the instance begins stopping, before it refuses any submission, so the
+    /// module can stop what depends on the instance first; an instance-manager stops its child
+    /// instances here. The module is still running and its handle can still submit. Not
+    /// called if the module stops on its own first.
+    std::function<void(Module&)> instance_stopping{};
 };
 
 namespace detail {
@@ -161,8 +167,7 @@ public:
     /// stage, never the stage already running.
     ///
     /// Returns an id that unobserve() takes to unregister this observer.
-    ObserverId observe(Stage stage, std::string path, Observer observer,
-                       ObserverOrder order = {});
+    ObserverId observe(Stage stage, std::string path, Observer observer, ObserverOrder order = {});
 
     /// Registers the observer `declaration` describes. See the other overload.
     ObserverId observe(ObserverDeclaration declaration);
@@ -280,6 +285,9 @@ public:
 
     /// Stops the instance, losing no accepted command:
     ///
+    /// 0. Calls the instance_stopping hook of every running module that has one, newest
+    ///    module first. Submissions are still accepted while they run, so an instance-manager
+    ///    stops its children, and they report upward, before this instance refuses anything.
     /// 1. Refuses every new submission as Stopping.
     /// 2. Lets every worker finish the command it is running. Diagnostics those commands emit
     ///    are still queued.
@@ -288,6 +296,10 @@ public:
     ///
     /// Returns when the workers have stopped and the handover has returned. Later calls do
     /// nothing. Must not be called from an observer, which would wait on itself.
+    ///
+    /// If an instance_stopping hook throws, the remaining hooks still run and the instance
+    /// still stops; the first such exception then reaches the caller, unless the handover
+    /// throws, whose exception wins.
     void stop();
 
 private:
@@ -297,6 +309,9 @@ private:
     /// Starts a module, calling its reload hook with `saved` if that is set.
     Module start(const ModuleDefinition& definition, const ModuleState* saved);
     ModuleState stop(std::string_view name, bool reload);
+    /// Calls every running module's instance_stopping hook, newest first. Returns the first
+    /// exception a hook threw, if any.
+    std::exception_ptr announce_stopping();
 
     std::unique_ptr<Impl> impl_;
 };

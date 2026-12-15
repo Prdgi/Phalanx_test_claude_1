@@ -96,3 +96,9 @@ target_compile_definitions(phalanx_behaviour_module_loading PRIVATE
 add_dependencies(phalanx_behaviour_module_loading sample_module sample_module_future
   sample_module_no_manifest sample_module_broken)
 catch_discover_tests(phalanx_behaviour_module_loading)
+
+# Nesting in-process child instances through the instance-manager core module.
+add_executable(phalanx_behaviour_instances instance_manager_test.cpp)
+target_link_libraries(phalanx_behaviour_instances PRIVATE
+  phalanx::phalanx phalanx::instance_manager phalanx_warnings Catch2::Catch2WithMain)
+catch_discover_tests(phalanx_behaviour_instances)

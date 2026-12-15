@@ -26,6 +26,7 @@ endif()
 
 add_subdirectory(src)
 add_subdirectory(modules/module-manager)
+add_subdirectory(modules/instance-manager)
 
 if(PHALANX_BUILD_TESTS)
   enable_testing()
