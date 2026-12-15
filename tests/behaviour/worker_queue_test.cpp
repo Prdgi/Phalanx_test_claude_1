@@ -7,6 +7,7 @@
 #include <map>
 #include <mutex>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -239,4 +240,23 @@ TEST_CASE("an instance with waiting commands can be destroyed without processing
         // Destroying lets the running command finish; the waiting one may be dropped.
     }
     CHECK(finished >= 1);
+}
+
+TEST_CASE("an observer that throws on a worker leaves a failure mark and the worker carries on",
+          "[queue][failure]") {
+    phalanx::Instance instance{{.workers = 1}};
+    auto fragile = instance.add_module("fragile");
+
+    std::vector<std::size_t> marks_seen;
+    fragile.observe(Stage::Handle, "/job",
+                    [](const phalanx::Command&) { throw std::runtime_error{"broken"}; });
+    fragile.observe(Stage::Conclude, "/job", [&](const phalanx::Command& command) {
+        marks_seen.push_back(command.failures.size());
+    });
+
+    submit(fragile, "/job");
+    submit(fragile, "/job");
+    instance.wait_until_idle();
+
+    CHECK(marks_seen == std::vector<std::size_t>{1, 1});
 }

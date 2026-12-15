@@ -4,8 +4,10 @@
 #include <array>
 #include <condition_variable>
 #include <deque>
+#include <exception>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <stdexcept>
 #include <thread>
@@ -31,6 +33,13 @@ struct QueuedCommand {
     std::vector<std::byte> payload;
     std::string submitter;
     CommandId id;
+};
+
+/// An observer resolved for one stage, with what a failure mark needs to name it.
+struct ResolvedObserver {
+    std::string module;
+    std::string path;
+    Observer observer;
 };
 
 constexpr std::array all_stages{Stage::Gate, Stage::Prepare, Stage::Handle, Stage::Conclude};
@@ -110,6 +119,9 @@ std::vector<const Registration*> order_tier(const std::vector<const Registration
 } // namespace
 
 struct Instance::Impl {
+    static constexpr std::string_view unknown_exception_reason =
+        "observer threw an exception that is not a std::exception";
+
     explicit Impl(InstanceOptions options) {
         std::size_t count = options.workers;
         if (count == 0) {
@@ -149,7 +161,7 @@ struct Instance::Impl {
     /// The observers for `path` in `stage`, in the order they run: shallower paths first, then
     /// run-before and run-after, then registration order. Copied, so an observer that
     /// registers while running cannot invalidate the list being walked.
-    std::vector<Observer> resolve(Stage stage, std::string_view path) const {
+    std::vector<ResolvedObserver> resolve(Stage stage, std::string_view path) const {
         const std::shared_lock lock{registry_mutex};
         std::map<std::size_t, std::vector<const Registration*>> tiers;
         for (const auto& registration : registrations) {
@@ -157,10 +169,11 @@ struct Instance::Impl {
                 tiers[depth_of(registration.path)].push_back(&registration);
             }
         }
-        std::vector<Observer> observers;
+        std::vector<ResolvedObserver> observers;
         for (const auto& tier : tiers) {
             for (const Registration* registration : order_tier(tier.second)) {
-                observers.push_back(registration->observer);
+                observers.push_back(
+                    {registration->module, registration->path, registration->observer});
             }
         }
         return observers;
@@ -216,12 +229,15 @@ struct Instance::Impl {
     /// Runs one command's observers one after another, stage by stage.
     void process(const QueuedCommand& queued) const {
         const Metadata metadata{queued.id, queued.submitter};
-        const Command command{queued.path, queued.payload, metadata};
+        std::vector<FailureMark> failures;
 
         // Each stage resolves its observers when it starts.
         for (const Stage stage : all_stages) {
-            for (const auto& observer : resolve(stage, queued.path)) {
-                observer(command);
+            for (const auto& resolved : resolve(stage, queued.path)) {
+                const Command command{queued.path, queued.payload, metadata, failures};
+                if (auto reason = run_observer(resolved.observer, command)) {
+                    failures.push_back({resolved.module, stage, resolved.path, std::move(*reason)});
+                }
             }
         }
     }
@@ -244,6 +260,20 @@ struct Instance::Impl {
     void wait_until_idle() {
         std::unique_lock lock{queue_mutex};
         idle.wait(lock, [this] { return unfinished == 0; });
+    }
+
+    /// Runs one observer. Returns why it failed, or nothing if it succeeded. No exception
+    /// escapes: observers cannot abort a command.
+    static std::optional<std::string> run_observer(const Observer& observer,
+                                                   const Command& command) {
+        try {
+            observer(command);
+            return std::nullopt;
+        } catch (const std::exception& error) {
+            return std::string{error.what()};
+        } catch (...) {
+            return std::string{unknown_exception_reason};
+        }
     }
 };
 

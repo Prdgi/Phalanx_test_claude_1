@@ -10,6 +10,11 @@ target_link_libraries(phalanx_behaviour_stages PRIVATE
   phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
 catch_discover_tests(phalanx_behaviour_stages)
 
+add_executable(phalanx_behaviour_failures failure_mark_test.cpp)
+target_link_libraries(phalanx_behaviour_failures PRIVATE
+  phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
+catch_discover_tests(phalanx_behaviour_failures)
+
 add_executable(phalanx_behaviour_queue worker_queue_test.cpp)
 target_link_libraries(phalanx_behaviour_queue PRIVATE
   phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
