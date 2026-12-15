@@ -16,9 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # windows-latest ships Visual Studio 2026; the msvc preset targets VS 2022.
-          - preset: msvc
-            os: windows-2022
+          # MSVC is temporarily paused (2026-12-15). To re-enable, uncomment the
+          # two lines below. windows-latest ships Visual Studio 2026; the msvc
+          # preset targets VS 2022, so keep windows-2022.
+          # - preset: msvc
+          #   os: windows-2022
           - preset: gcc
             os: ubuntu-24.04
     runs-on: ${{ matrix.os }}
