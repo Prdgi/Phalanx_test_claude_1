@@ -1,0 +1,65 @@
+# Phalanx
+
+A C++20 middleware framework that routes commands to observers. All functionality beyond routing is provided by modules plugged into it.
+
+## Language
+
+**Command**:
+A path, a payload and metadata, passed into the framework, which routes it to the observers that handle it.
+_Avoid_: Request, message, event
+
+**Path**:
+The address of a command, such as `/chat/say`, which decides which observers it reaches.
+_Avoid_: Route, topic, name
+
+**Payload**:
+The data a command carries, which the framework conveys without interpreting.
+_Avoid_: Body, arguments, message
+
+**Observer**:
+A handler that a module registers with the framework to handle a command.
+_Avoid_: Handler, listener, service
+
+**Follow-on command**:
+A command queued with an original command so that a reply or result is routed back as a new command.
+_Avoid_: Callback, response, reply
+
+**Module**:
+A unit of functionality that provides one or more observers, and may pass commands into the framework.
+_Avoid_: Plugin, component, extension, adaptor
+
+**Core module**:
+A module that ships with the framework to provide its essential services, such as managing other modules.
+_Avoid_: Built-in, system module
+
+**Stage**:
+A named step of command processing, ordered by the framework, in which the observers matching a command run. The four stages, in order, are Gate (permission checks), Prepare (transforming the command), Handle (the main work) and Conclude (logging and audit).
+_Avoid_: Phase, layer, step
+
+**Context**:
+The shared store, separate from the payload, that observers read and write while a command is processed, carrying results and any failure mark to follow-on commands.
+_Avoid_: State, session, environment
+
+**Manifest**:
+A module's declarative description of what it provides to the framework and what it is permitted to do, such as the highest priority it may request.
+_Avoid_: Config, descriptor, metadata
+
+**Priority**:
+The level, from Very Low through Low, Normal, High and Very High to Immediate, that decides where a command waits in the queue.
+_Avoid_: Urgency, weight, rank
+
+**Instance**:
+A running copy of the framework with its own set of registered modules.
+_Avoid_: Server, node, host
+
+**Metadata**:
+The entries a command carries beside its payload, some stamped by the framework (the submitting module, a unique id) and some set by the submitter (its priority request, the payload's format).
+_Avoid_: Headers, envelope, attributes
+
+**Serial key**:
+A metadata entry that makes commands sharing the same key run one at a time.
+_Avoid_: Lock, channel, session
+
+**Host**:
+Whatever creates an instance, whether an executable, an embedding application or a parent instance, and takes part in it as a module.
+_Avoid_: Launcher, runtime, main
