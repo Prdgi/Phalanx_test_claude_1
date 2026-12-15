@@ -33,6 +33,38 @@ struct QueuedCommand {
     std::vector<std::byte> payload;
     std::string submitter;
     CommandId id;
+    Priority requested_priority = Priority::Normal;
+    Priority priority = Priority::Normal;
+};
+
+constexpr std::size_t priority_count = static_cast<std::size_t>(Priority::Immediate) + 1;
+
+/// Waiting commands, one first-in-first-out line per priority.
+class PriorityQueue {
+public:
+    [[nodiscard]] bool empty() const noexcept {
+        return std::all_of(lines_.begin(), lines_.end(),
+                           [](const auto& line) { return line.empty(); });
+    }
+
+    void push(QueuedCommand command) {
+        lines_[static_cast<std::size_t>(command.priority)].push_back(std::move(command));
+    }
+
+    /// Removes and returns the oldest command of the highest priority. Must not be empty.
+    QueuedCommand pop() {
+        for (auto line = lines_.rbegin(); line != lines_.rend(); ++line) {
+            if (!line->empty()) {
+                QueuedCommand command = std::move(line->front());
+                line->pop_front();
+                return command;
+            }
+        }
+        throw std::logic_error("pop from an empty priority queue");
+    }
+
+private:
+    std::array<std::deque<QueuedCommand>, priority_count> lines_;
 };
 
 /// An observer resolved for one stage, with what a failure mark needs to name it.
@@ -150,7 +182,7 @@ struct Instance::Impl {
     std::mutex queue_mutex;
     std::condition_variable queue_ready;
     std::condition_variable idle;
-    std::deque<QueuedCommand> queue;
+    PriorityQueue queue;
     std::size_t unfinished = 0;
     std::uint64_t last_id = 0;
     bool stopping = false;
@@ -179,13 +211,15 @@ struct Instance::Impl {
         return observers;
     }
 
-    Submission submit(std::string_view submitter, std::string_view path,
-                      std::span<const std::byte> payload) {
+    Submission submit(std::string_view submitter, Priority ceiling, std::string_view path,
+                      std::span<const std::byte> payload, Priority requested) {
         // Copy outside the lock; the framework owns the command's memory from here on.
         QueuedCommand command{std::string{path},
                               std::vector<std::byte>(payload.begin(), payload.end()),
                               std::string{submitter},
-                              {}};
+                              {},
+                              requested,
+                              std::min(requested, ceiling)};
         Submission submission;
         {
             const std::scoped_lock lock{queue_mutex};
@@ -195,14 +229,14 @@ struct Instance::Impl {
             // Stamped under the lock, so ids rise in queue order.
             command.id = CommandId{++last_id};
             submission = {SubmitOutcome::Accepted, command.id};
-            queue.push_back(std::move(command));
+            queue.push(std::move(command));
             ++unfinished;
         }
         queue_ready.notify_one();
         return submission;
     }
 
-    /// A worker's loop: take the oldest command and run it, until the instance stops.
+    /// A worker's loop: take the next command by priority and run it, until the instance stops.
     void work() {
         while (true) {
             QueuedCommand command;
@@ -212,8 +246,7 @@ struct Instance::Impl {
                 if (stopping) {
                     return;
                 }
-                command = std::move(queue.front());
-                queue.pop_front();
+                command = queue.pop();
             }
             process(command);
             {
@@ -228,7 +261,8 @@ struct Instance::Impl {
 
     /// Runs one command's observers one after another, stage by stage.
     void process(const QueuedCommand& queued) const {
-        const Metadata metadata{queued.id, queued.submitter};
+        const Metadata metadata{queued.id, queued.submitter, queued.requested_priority,
+                                queued.priority};
         std::vector<FailureMark> failures;
 
         // Each stage resolves its observers when it starts.
@@ -284,21 +318,21 @@ Instance::~Instance() {
     impl_->stop();
 }
 
-Module Instance::add_module(std::string name) {
+Module Instance::add_module(std::string name, Manifest manifest) {
     const std::scoped_lock lock{impl_->registry_mutex};
     if (!impl_->module_names.insert(name).second) {
         throw std::invalid_argument("a module named '" + name +
                                     "' is already registered in this instance");
     }
-    return Module{*this, std::move(name)};
+    return Module{*this, std::move(name), manifest};
 }
 
 void Instance::wait_until_idle() {
     impl_->wait_until_idle();
 }
 
-Module::Module(Instance& instance, std::string name)
-    : instance_(&instance), name_(std::move(name)) {}
+Module::Module(Instance& instance, std::string name, Manifest manifest)
+    : instance_(&instance), name_(std::move(name)), manifest_(manifest) {}
 
 void Module::observe(Stage stage, std::string path, Observer observer, ObserverOrder order) {
     const std::scoped_lock lock{instance_->impl_->registry_mutex};
@@ -306,8 +340,9 @@ void Module::observe(Stage stage, std::string path, Observer observer, ObserverO
         {stage, std::move(path), name_, std::move(observer), std::move(order)});
 }
 
-Submission Module::submit(std::string_view path, std::span<const std::byte> payload) {
-    return instance_->impl_->submit(name_, path, payload);
+Submission Module::submit(std::string_view path, std::span<const std::byte> payload,
+                          Priority priority) {
+    return instance_->impl_->submit(name_, manifest_.priority_ceiling, path, payload, priority);
 }
 
 } // namespace phalanx
