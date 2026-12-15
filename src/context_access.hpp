@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -31,6 +32,11 @@ struct ContextAccess {
     /// Scopes every following write to `module` until the next call.
     static void set_writer(Context& context, std::string_view module) noexcept {
         context.writer_ = module;
+    }
+
+    /// Removes and returns the reasons the running observer passed to mark_failure.
+    [[nodiscard]] static std::vector<std::string> take_marked(Context& context) {
+        return std::exchange(context.marked_, {});
     }
 
     static void add_failure(Context& context, FailureMark mark) {

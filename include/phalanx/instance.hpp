@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -77,6 +78,13 @@ struct Manifest {
 
 class Module;
 
+/// Names one registered observer, so its module can unregister it. Unique within an instance.
+struct ObserverId {
+    std::uint64_t value = 0;
+
+    friend auto operator<=>(const ObserverId&, const ObserverId&) = default;
+};
+
 /// An observer declared as plain data: the stage it runs in, the path whose subtree it
 /// receives, its optional ordering against other modules, and the handler itself.
 ///
@@ -151,10 +159,21 @@ public:
     /// Each stage of a command resolves its observers when the stage starts, so an observer
     /// registered while a command is being processed takes part from that command's next
     /// stage, never the stage already running.
-    void observe(Stage stage, std::string path, Observer observer, ObserverOrder order = {});
+    ///
+    /// Returns an id that unobserve() takes to unregister this observer.
+    ObserverId observe(Stage stage, std::string path, Observer observer,
+                       ObserverOrder order = {});
 
     /// Registers the observer `declaration` describes. See the other overload.
-    void observe(ObserverDeclaration declaration);
+    ObserverId observe(ObserverDeclaration declaration);
+
+    /// Unregisters this module's observer `id`. Returns false if this module has no observer
+    /// registered under that id, as after an earlier unobserve or once the module stops.
+    ///
+    /// A command already in a stage that resolved the observer, but has not reached it, gets
+    /// an "observer unavailable" failure mark instead, as when its module stops. A call
+    /// already running finishes: unobserve does not wait for it.
+    bool unobserve(ObserverId id);
 
     /// Submits a command and returns at once, without waiting for it to be processed.
     ///

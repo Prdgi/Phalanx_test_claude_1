@@ -72,8 +72,9 @@ enum class Stage {
 
 /// A record that one observer failed while processing a command.
 ///
-/// Observers cannot abort a command. When an observer throws, the framework catches the
-/// exception, records a failure mark and carries on with the remaining observers.
+/// Observers cannot abort a command. When an observer throws, or marks a failure through
+/// Context::mark_failure, the framework records a failure mark and carries on with the
+/// remaining observers.
 struct FailureMark {
     /// The module whose observer failed.
     std::string module;
@@ -81,7 +82,8 @@ struct FailureMark {
     Stage stage;
     /// The path the observer was registered on, which may be an ancestor of the command's path.
     std::string path;
-    /// Why it failed: the exception's message, or a fixed text for exceptions without one.
+    /// Why it failed: the reason given to Context::mark_failure, the exception's message, or a
+    /// fixed text for exceptions without one.
     std::string reason;
 };
 
@@ -155,6 +157,15 @@ public:
     /// Attaches a follow-on carrying `text` as its payload. See the other overload.
     void attach_follow_on(std::string_view path, std::string_view text);
 
+    /// Marks the calling observer as failed, for `reason`, without throwing.
+    ///
+    /// The mark names the observer's module, stage and registered path, as a thrown exception's
+    /// mark would. It is recorded once the observer returns, so like every mark it is seen by
+    /// later observers and never by the observer itself, and it emits a failure diagnostic.
+    /// An observer may mark more than one failure; marks it makes come before the mark for an
+    /// exception it then throws.
+    void mark_failure(std::string_view reason);
+
     /// A read-only copy of the original command's context if this command is a follow-on, or
     /// null if a module submitted it. Valid only during the observer's call.
     [[nodiscard]] const Context* original() const noexcept { return original_.get(); }
@@ -181,6 +192,8 @@ private:
     std::string_view writer_;
     std::vector<Entry> entries_;
     std::vector<FailureMark> failures_;
+    /// Reasons the running observer marked through mark_failure, recorded once it returns.
+    std::vector<std::string> marked_;
     /// Follow-ons attached so far, in attach order, queued once the command's stages finish.
     std::vector<FollowOn> follow_ons_;
     /// The depth of the command this context belongs to; see Metadata::follow_on_depth.
