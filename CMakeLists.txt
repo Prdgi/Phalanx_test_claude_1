@@ -25,6 +25,7 @@ else()
 endif()
 
 add_subdirectory(src)
+add_subdirectory(modules/module-manager)
 
 if(PHALANX_BUILD_TESTS)
   enable_testing()

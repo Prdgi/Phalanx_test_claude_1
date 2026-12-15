@@ -68,3 +68,31 @@ set_target_properties(phalanx_behaviour_c_boundary PROPERTIES C_STANDARD 11 C_ST
 target_link_libraries(phalanx_behaviour_c_boundary PRIVATE
   phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
 catch_discover_tests(phalanx_behaviour_c_boundary)
+
+# Loading a module from a shared library. The sample module is plain C, links nothing from
+# Phalanx, and is built in variants that the loader must refuse.
+function(phalanx_sample_module target)
+  add_library(${target} MODULE sample_module.c)
+  set_source_files_properties(sample_module.c PROPERTIES LANGUAGE C)
+  set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF C_VISIBILITY_PRESET hidden PREFIX "")
+  target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/include)
+  target_compile_definitions(${target} PRIVATE ${ARGN})
+  target_link_libraries(${target} PRIVATE phalanx_warnings)
+endfunction()
+phalanx_sample_module(sample_module)
+phalanx_sample_module(sample_module_future SAMPLE_BOUNDARY_VERSION=999u)
+phalanx_sample_module(sample_module_no_manifest SAMPLE_NO_MANIFEST)
+phalanx_sample_module(sample_module_broken SAMPLE_BROKEN_OBSERVER)
+
+add_executable(phalanx_behaviour_module_loading module_loading_test.cpp)
+target_link_libraries(phalanx_behaviour_module_loading PRIVATE
+  phalanx::phalanx phalanx::module_manager phalanx_warnings Catch2::Catch2WithMain)
+target_compile_definitions(phalanx_behaviour_module_loading PRIVATE
+  SAMPLE_MODULE="$<TARGET_FILE:sample_module>"
+  SAMPLE_MODULE_FUTURE="$<TARGET_FILE:sample_module_future>"
+  SAMPLE_MODULE_NO_MANIFEST="$<TARGET_FILE:sample_module_no_manifest>"
+  SAMPLE_MODULE_BROKEN="$<TARGET_FILE:sample_module_broken>")
+add_dependencies(phalanx_behaviour_module_loading sample_module sample_module_future
+  sample_module_no_manifest sample_module_broken)
+catch_discover_tests(phalanx_behaviour_module_loading)
