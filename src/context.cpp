@@ -1,5 +1,7 @@
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "path.hpp"
 #include "phalanx/command.hpp"
@@ -51,6 +53,16 @@ std::optional<std::span<const std::byte>> Context::read(std::string_view module,
         return std::span<const std::byte>{entry->value};
     }
     return std::nullopt;
+}
+
+std::vector<std::string_view> Context::writers(std::string_view name) const {
+    std::vector<std::string_view> modules;
+    for (const auto& entry : entries_) {
+        if (entry.name == name) {
+            modules.emplace_back(entry.module);
+        }
+    }
+    return modules;
 }
 
 const Context::Entry* Context::find(std::string_view module, std::string_view name) const {

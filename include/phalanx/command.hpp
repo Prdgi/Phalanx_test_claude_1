@@ -136,6 +136,12 @@ public:
     [[nodiscard]] std::optional<std::span<const std::byte>> read(std::string_view module,
                                                                  std::string_view name) const;
 
+    /// The modules that have written an entry named `name`, in the order each first wrote it.
+    ///
+    /// Lets a reader find every module's `result` without knowing in advance which modules
+    /// handled the command. The views are valid only during the observer's call.
+    [[nodiscard]] std::vector<std::string_view> writers(std::string_view name) const;
+
     /// The failure marks recorded so far for this command, oldest first. An observer sees the
     /// marks of every observer that ran before it, never its own.
     [[nodiscard]] std::span<const FailureMark> failures() const noexcept { return failures_; }

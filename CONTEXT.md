@@ -76,6 +76,10 @@ _Avoid_: Launcher, runtime, main
 A command the framework submits itself under a reserved path prefix to report something it observed, such as a failure mark or a refused submission, so that ordinary observers can handle it.
 _Avoid_: Event, alert, log entry
 
+**Startup description**:
+The text a host passes as the payload of the one start command it submits to its first instance, saying which modules to start, so that the framework never reads a file itself.
+_Avoid_: Config file, boot script, launch settings
+
 **Handover**:
 The commands still waiting when an instance stops, which it gives to a core module to persist or drop instead of running them, so that no accepted command is lost.
 _Avoid_: Leftovers, backlog, dead letters

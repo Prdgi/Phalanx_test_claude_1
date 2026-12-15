@@ -27,6 +27,8 @@ endif()
 add_subdirectory(src)
 add_subdirectory(modules/module-manager)
 add_subdirectory(modules/instance-manager)
+add_subdirectory(examples/cli-module)
+add_subdirectory(host)
 
 if(PHALANX_BUILD_TESTS)
   enable_testing()
