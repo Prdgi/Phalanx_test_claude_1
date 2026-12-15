@@ -25,7 +25,7 @@ A command an observer attaches to the original command it is processing, queued 
 _Avoid_: Callback, response, reply
 
 **Module**:
-A unit of functionality that provides one or more observers, and may pass commands into the framework.
+A unit of functionality that provides one or more observers, and may pass commands into the framework. It has a name unique within its instance and a version, and the framework calls its hooks when it starts, stops and reloads. Stopping waits for its running observers to finish and keeps the state it saves; reloading replaces it with a new version that gets that state back, so two versions never run at once.
 _Avoid_: Plugin, component, extension, adaptor
 
 **Core module**:

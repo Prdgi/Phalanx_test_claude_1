@@ -22,7 +22,42 @@
 
 namespace phalanx {
 
+namespace detail {
+
+/// One started module, shared by its handles, its registrations and the instance.
+struct ModuleRecord {
+    enum class Phase {
+        Running,  ///< Its observers run and its handles submit.
+        Stopping, ///< Its observers no longer run; its stop hook may still submit.
+        Stopped,  ///< Retired: its handles do nothing.
+    };
+
+    ModuleRecord(std::string name_, std::string version_, Manifest manifest_)
+        : name(std::move(name_)), version(std::move(version_)), manifest(manifest_) {}
+
+    const std::string name;
+    const std::string version;
+    const Manifest manifest;
+    std::function<ModuleState(Module&)> stop_hook;
+
+    std::mutex mutex;
+    std::condition_variable drained;
+    Phase phase = Phase::Running;
+    // Calls to its observers in progress on workers now.
+    std::size_t in_flight = 0;
+};
+
+} // namespace detail
+
 namespace {
+
+using detail::ModuleRecord;
+
+/// The module whose observer this thread is running, if any; used to refuse a stop or reload
+/// that would wait on itself.
+thread_local const ModuleRecord* running_module = nullptr;
+
+constexpr std::string_view observer_unavailable_reason = "observer unavailable";
 
 struct Registration {
     Stage stage;
@@ -30,6 +65,7 @@ struct Registration {
     std::string module;
     Observer observer;
     ObserverOrder order;
+    std::shared_ptr<ModuleRecord> record;
 };
 
 /// A command the framework has accepted, holding its own copy of everything an observer sees.
@@ -108,6 +144,7 @@ struct ResolvedObserver {
     std::string module;
     std::string path;
     Observer observer;
+    std::shared_ptr<ModuleRecord> record;
 };
 
 constexpr std::array all_stages{Stage::Gate, Stage::Prepare, Stage::Handle, Stage::Conclude};
@@ -201,7 +238,7 @@ struct Instance::Impl {
 
     // Module names and observer registrations, read by workers and written by modules.
     mutable std::shared_mutex registry_mutex;
-    std::unordered_set<std::string> module_names;
+    std::map<std::string, std::shared_ptr<ModuleRecord>, std::less<>> modules;
     std::vector<Registration> registrations;
 
     // The queue and the count of commands not yet finished (queued plus running).
@@ -242,8 +279,8 @@ struct Instance::Impl {
         std::vector<ResolvedObserver> observers;
         for (const auto& tier : tiers) {
             for (const Registration* registration : order_tier(tier.second)) {
-                observers.push_back(
-                    {registration->module, registration->path, registration->observer});
+                observers.push_back({registration->module, registration->path,
+                                     registration->observer, registration->record});
             }
         }
         return observers;
@@ -392,7 +429,7 @@ struct Instance::Impl {
             for (const auto& resolved : resolve(stage, queued.path)) {
                 detail::ContextAccess::set_writer(*context, resolved.module);
                 const Command command{queued.path, queued.payload, metadata, *context};
-                if (auto reason = run_observer(resolved.observer, command)) {
+                if (auto reason = run_module_observer(resolved, command)) {
                     FailureMark mark{resolved.module, stage, resolved.path, std::move(*reason)};
                     if (reports_failures) {
                         emit(failure_diagnostic_path,
@@ -486,6 +523,96 @@ struct Instance::Impl {
         idle.wait(lock, [this] { return unfinished == 0; });
     }
 
+    /// Runs one observer if its module is still running, counting it as in flight so that
+    /// stopping the module waits for it. Returns why it failed, or nothing if it succeeded.
+    static std::optional<std::string> run_module_observer(const ResolvedObserver& resolved,
+                                                          const Command& command) {
+        ModuleRecord& record = *resolved.record;
+        {
+            const std::scoped_lock lock{record.mutex};
+            if (record.phase != ModuleRecord::Phase::Running) {
+                return std::string{observer_unavailable_reason};
+            }
+            ++record.in_flight;
+        }
+        const ModuleRecord* const outer = running_module;
+        running_module = &record;
+        auto reason = run_observer(resolved.observer, command);
+        running_module = outer;
+        {
+            const std::scoped_lock lock{record.mutex};
+            --record.in_flight;
+        }
+        record.drained.notify_all();
+        return reason;
+    }
+
+    /// Registers a module's name and returns its record. Throws std::invalid_argument if the
+    /// name is reserved or taken.
+    std::shared_ptr<ModuleRecord> register_module(const ModuleDefinition& definition) {
+        if (definition.name == framework_submitter) {
+            throw std::invalid_argument("the module name '" + definition.name +
+                                        "' is reserved for the framework");
+        }
+        auto record = std::make_shared<ModuleRecord>(definition.name, definition.version,
+                                                     definition.manifest);
+        record->stop_hook = definition.stop;
+        const std::scoped_lock lock{registry_mutex};
+        if (!modules.try_emplace(definition.name, record).second) {
+            throw std::invalid_argument("a module named '" + definition.name +
+                                        "' is already registered in this instance");
+        }
+        return record;
+    }
+
+    /// Begins stopping the running module `name`: no observer of it runs from here on, and
+    /// its registrations are removed. Returns its record.
+    std::shared_ptr<ModuleRecord> begin_stop(std::string_view name) {
+        const std::scoped_lock lock{registry_mutex};
+        const auto found = modules.find(name);
+        if (found == modules.end()) {
+            throw std::invalid_argument("no module named '" + std::string{name} +
+                                        "' is running in this instance");
+        }
+        std::shared_ptr<ModuleRecord> record = found->second;
+        if (running_module == record.get()) {
+            throw std::logic_error("module '" + std::string{name} +
+                                   "' cannot be stopped from its own observer");
+        }
+        {
+            const std::scoped_lock record_lock{record->mutex};
+            if (record->phase != ModuleRecord::Phase::Running) {
+                throw std::invalid_argument("module '" + std::string{name} +
+                                            "' is already stopping");
+            }
+            record->phase = ModuleRecord::Phase::Stopping;
+        }
+        std::erase_if(registrations, [&](const Registration& registration) {
+            return registration.record == record;
+        });
+        return record;
+    }
+
+    /// Waits until none of the stopping module's observers is running.
+    static void drain(ModuleRecord& record) {
+        std::unique_lock lock{record.mutex};
+        record.drained.wait(lock, [&] { return record.in_flight == 0; });
+    }
+
+    /// Retires the module's handles, frees its name and reports that it stopped.
+    void finish_stop(const std::shared_ptr<ModuleRecord>& record, bool reload) {
+        {
+            const std::scoped_lock lock{record->mutex};
+            record->phase = ModuleRecord::Phase::Stopped;
+        }
+        {
+            const std::scoped_lock lock{registry_mutex};
+            modules.erase(record->name);
+        }
+        emit(module_stop_diagnostic_path,
+             detail::module_payload({record->name, record->version, reload}), Priority::Normal);
+    }
+
     /// Runs one observer. Returns why it failed, or nothing if it succeeded. No exception
     /// escapes: observers cannot abort a command.
     static std::optional<std::string> run_observer(const Observer& observer,
@@ -522,34 +649,98 @@ void Instance::stop() {
 }
 
 Module Instance::add_module(std::string name, Manifest manifest) {
-    if (name == framework_submitter) {
-        throw std::invalid_argument("the module name '" + name + "' is reserved for the framework");
+    return start_module({.name = std::move(name), .manifest = manifest});
+}
+
+Module Instance::start_module(ModuleDefinition definition) {
+    return start(definition, nullptr);
+}
+
+ModuleState Instance::stop_module(std::string_view name) {
+    return stop(name, false);
+}
+
+Module Instance::reload_module(ModuleDefinition replacement) {
+    const ModuleState state = stop(replacement.name, true);
+    return start(replacement, &state);
+}
+
+Module Instance::start(const ModuleDefinition& definition, const ModuleState* saved) {
+    Module module{*this, impl_->register_module(definition)};
+    try {
+        if (saved != nullptr && definition.reload) {
+            definition.reload(module, *saved);
+        } else if (definition.start) {
+            definition.start(module);
+        }
+    } catch (...) {
+        // Undo the start without the stop hook: the module never finished starting.
+        const auto record = impl_->begin_stop(definition.name);
+        Impl::drain(*record);
+        impl_->finish_stop(record, saved != nullptr);
+        throw;
     }
-    const std::scoped_lock lock{impl_->registry_mutex};
-    if (!impl_->module_names.insert(name).second) {
-        throw std::invalid_argument("a module named '" + name +
-                                    "' is already registered in this instance");
+    impl_->emit(module_start_diagnostic_path,
+                detail::module_payload({definition.name, definition.version, saved != nullptr}),
+                Priority::Normal);
+    return module;
+}
+
+ModuleState Instance::stop(std::string_view name, bool reload) {
+    const auto record = impl_->begin_stop(name);
+    Impl::drain(*record);
+    ModuleState state;
+    try {
+        if (record->stop_hook) {
+            Module module{*this, record};
+            state = record->stop_hook(module);
+        }
+    } catch (...) {
+        impl_->finish_stop(record, reload);
+        throw;
     }
-    return Module{*this, std::move(name), manifest};
+    impl_->finish_stop(record, reload);
+    return state;
 }
 
 void Instance::wait_until_idle() {
     impl_->wait_until_idle();
 }
 
-Module::Module(Instance& instance, std::string name, Manifest manifest)
-    : instance_(&instance), name_(std::move(name)), manifest_(manifest) {}
+Module::Module(Instance& instance, std::shared_ptr<detail::ModuleRecord> record)
+    : instance_(&instance), record_(std::move(record)) {}
+
+std::string_view Module::name() const noexcept {
+    return record_->name;
+}
+
+std::string_view Module::version() const noexcept {
+    return record_->version;
+}
 
 void Module::observe(Stage stage, std::string path, Observer observer, ObserverOrder order) {
     const std::scoped_lock lock{instance_->impl_->registry_mutex};
+    {
+        const std::scoped_lock record_lock{record_->mutex};
+        if (record_->phase != detail::ModuleRecord::Phase::Running) {
+            throw std::logic_error("module '" + record_->name +
+                                   "' is stopping and cannot register observers");
+        }
+    }
     instance_->impl_->registrations.push_back(
-        {stage, std::move(path), name_, std::move(observer), std::move(order)});
+        {stage, std::move(path), record_->name, std::move(observer), std::move(order), record_});
 }
 
 Submission Module::submit(std::string_view path, std::span<const std::byte> payload,
                           Priority priority, std::string_view serial_key) {
-    return instance_->impl_->submit(name_, manifest_.priority_ceiling, path, payload, priority,
-                                    serial_key);
+    {
+        const std::scoped_lock lock{record_->mutex};
+        if (record_->phase == detail::ModuleRecord::Phase::Stopped) {
+            return {SubmitOutcome::Refused, {}, RefusalReason::ModuleStopped};
+        }
+    }
+    return instance_->impl_->submit(record_->name, record_->manifest.priority_ceiling, path,
+                                    payload, priority, serial_key);
 }
 
 } // namespace phalanx

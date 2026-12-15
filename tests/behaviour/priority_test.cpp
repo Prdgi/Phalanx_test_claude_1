@@ -135,6 +135,7 @@ TEST_CASE("a request above the module's ceiling is clamped to the ceiling", "[pr
 TEST_CASE("clamping is visible in the command's metadata", "[priority][metadata]") {
     phalanx::Instance instance{{.workers = 1}};
     auto capped = instance.add_module("capped", {.priority_ceiling = Priority::High});
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     std::mutex mutex;
     std::vector<std::pair<Priority, Priority>> seen;
@@ -159,6 +160,7 @@ TEST_CASE("without a manifest a module is capped at Normal and requests Normal",
           "[priority][metadata]") {
     phalanx::Instance instance{{.workers = 1}};
     auto plain = instance.add_module("plain");
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     std::mutex mutex;
     std::vector<std::pair<Priority, Priority>> seen;
