@@ -67,8 +67,14 @@ public:
     ///
     /// The command is queued at `priority`, clamped to this module's manifest ceiling; both
     /// the request and the clamped priority appear in its metadata.
+    ///
+    /// A non-empty `serial_key` makes this command run one at a time with every other command
+    /// carrying the same key, from any module. It never changes queue position: a command
+    /// whose key is busy keeps its place, and workers take the next command they can run.
+    /// Commands sharing a key therefore also run in priority order, first-in-first-out within
+    /// a priority. An empty key, the default, means no key.
     Submission submit(std::string_view path, std::span<const std::byte> payload,
-                      Priority priority = Priority::Normal);
+                      Priority priority = Priority::Normal, std::string_view serial_key = {});
 
 private:
     friend class Instance;
@@ -82,9 +88,9 @@ private:
 /// A running copy of the framework with its own set of registered modules.
 ///
 /// Submitted commands wait in a queue that worker threads take highest priority first, and
-/// first-in-first-out within a priority. One worker
-/// runs one command's observers one after another, so concurrency is across commands only:
-/// observers and module state they share must be thread-safe.
+/// first-in-first-out within a priority, skipping any command whose serial key is held by a
+/// running command. One worker runs one command's observers one after another, so concurrency
+/// is across commands only: observers and module state they share must be thread-safe.
 class Instance {
 public:
     explicit Instance(InstanceOptions options = {});

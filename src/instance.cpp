@@ -35,6 +35,7 @@ struct QueuedCommand {
     CommandId id;
     Priority requested_priority = Priority::Normal;
     Priority priority = Priority::Normal;
+    std::string serial_key;
 };
 
 constexpr std::size_t priority_count = static_cast<std::size_t>(Priority::Immediate) + 1;
@@ -51,19 +52,37 @@ public:
         lines_[static_cast<std::size_t>(command.priority)].push_back(std::move(command));
     }
 
-    /// Removes and returns the oldest command of the highest priority. Must not be empty.
-    QueuedCommand pop() {
+    /// True if some waiting command has no serial key in `busy`.
+    [[nodiscard]] bool has_runnable(const std::unordered_set<std::string>& busy) const {
+        return std::any_of(lines_.begin(), lines_.end(), [&](const auto& line) {
+            return std::any_of(line.begin(), line.end(), [&](const QueuedCommand& command) {
+                return runnable(command, busy);
+            });
+        });
+    }
+
+    /// Removes and returns the oldest command of the highest priority whose serial key is not
+    /// in `busy`. Skipped commands keep their place. There must be such a command.
+    QueuedCommand take(const std::unordered_set<std::string>& busy) {
         for (auto line = lines_.rbegin(); line != lines_.rend(); ++line) {
-            if (!line->empty()) {
-                QueuedCommand command = std::move(line->front());
-                line->pop_front();
+            const auto found =
+                std::find_if(line->begin(), line->end(),
+                             [&](const QueuedCommand& command) { return runnable(command, busy); });
+            if (found != line->end()) {
+                QueuedCommand command = std::move(*found);
+                line->erase(found);
                 return command;
             }
         }
-        throw std::logic_error("pop from an empty priority queue");
+        throw std::logic_error("take with no runnable command in the priority queue");
     }
 
 private:
+    static bool runnable(const QueuedCommand& command,
+                         const std::unordered_set<std::string>& busy) {
+        return command.serial_key.empty() || !busy.contains(command.serial_key);
+    }
+
     std::array<std::deque<QueuedCommand>, priority_count> lines_;
 };
 
@@ -183,6 +202,8 @@ struct Instance::Impl {
     std::condition_variable queue_ready;
     std::condition_variable idle;
     PriorityQueue queue;
+    // Serial keys of the commands workers are running now.
+    std::unordered_set<std::string> busy_keys;
     std::size_t unfinished = 0;
     std::uint64_t last_id = 0;
     bool stopping = false;
@@ -212,14 +233,16 @@ struct Instance::Impl {
     }
 
     Submission submit(std::string_view submitter, Priority ceiling, std::string_view path,
-                      std::span<const std::byte> payload, Priority requested) {
+                      std::span<const std::byte> payload, Priority requested,
+                      std::string_view serial_key) {
         // Copy outside the lock; the framework owns the command's memory from here on.
         QueuedCommand command{std::string{path},
                               std::vector<std::byte>(payload.begin(), payload.end()),
                               std::string{submitter},
                               {},
                               requested,
-                              std::min(requested, ceiling)};
+                              std::min(requested, ceiling),
+                              std::string{serial_key}};
         Submission submission;
         {
             const std::scoped_lock lock{queue_mutex};
@@ -242,19 +265,32 @@ struct Instance::Impl {
             QueuedCommand command;
             {
                 std::unique_lock lock{queue_mutex};
-                queue_ready.wait(lock, [this] { return stopping || !queue.empty(); });
+                queue_ready.wait(lock,
+                                 [this] { return stopping || queue.has_runnable(busy_keys); });
                 if (stopping) {
                     return;
                 }
-                command = queue.pop();
+                command = queue.take(busy_keys);
+                if (!command.serial_key.empty()) {
+                    busy_keys.insert(command.serial_key);
+                }
             }
             process(command);
+            bool freed_key = false;
             {
                 const std::scoped_lock lock{queue_mutex};
+                if (!command.serial_key.empty()) {
+                    busy_keys.erase(command.serial_key);
+                    freed_key = true;
+                }
                 --unfinished;
                 if (unfinished == 0) {
                     idle.notify_all();
                 }
+            }
+            // A command waiting on the freed key may now run on another worker.
+            if (freed_key) {
+                queue_ready.notify_one();
             }
         }
     }
@@ -262,7 +298,7 @@ struct Instance::Impl {
     /// Runs one command's observers one after another, stage by stage.
     void process(const QueuedCommand& queued) const {
         const Metadata metadata{queued.id, queued.submitter, queued.requested_priority,
-                                queued.priority};
+                                queued.priority, queued.serial_key};
         std::vector<FailureMark> failures;
 
         // Each stage resolves its observers when it starts.
@@ -341,8 +377,9 @@ void Module::observe(Stage stage, std::string path, Observer observer, ObserverO
 }
 
 Submission Module::submit(std::string_view path, std::span<const std::byte> payload,
-                          Priority priority) {
-    return instance_->impl_->submit(name_, manifest_.priority_ceiling, path, payload, priority);
+                          Priority priority, std::string_view serial_key) {
+    return instance_->impl_->submit(name_, manifest_.priority_ceiling, path, payload, priority,
+                                    serial_key);
 }
 
 } // namespace phalanx

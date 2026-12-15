@@ -24,3 +24,8 @@ add_executable(phalanx_behaviour_priority priority_test.cpp)
 target_link_libraries(phalanx_behaviour_priority PRIVATE
   phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
 catch_discover_tests(phalanx_behaviour_priority)
+
+add_executable(phalanx_behaviour_serial_keys serial_key_test.cpp)
+target_link_libraries(phalanx_behaviour_serial_keys PRIVATE
+  phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
+catch_discover_tests(phalanx_behaviour_serial_keys)
