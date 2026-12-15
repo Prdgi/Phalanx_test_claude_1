@@ -18,12 +18,30 @@ struct CommandId {
     friend auto operator<=>(const CommandId&, const CommandId&) = default;
 };
 
+/// The level that decides where a command waits in the queue, lowest first.
+///
+/// Workers take the oldest command of the highest priority waiting.
+enum class Priority {
+    VeryLow,
+    Low,
+    Normal,
+    High,
+    VeryHigh,
+    Immediate,
+};
+
 /// The entries a command carries beside its payload.
 ///
-/// For now only the entries the framework stamps: a unique id and the submitting module.
+/// The framework stamps a unique id, the submitting module and the priority the command was
+/// queued at. The submitter sets the priority it requested.
 struct Metadata {
     CommandId id;
     std::string_view submitter;
+    /// The priority the submitter asked for.
+    Priority requested_priority = Priority::Normal;
+    /// The priority the command was queued at: the request, clamped to the submitting module's
+    /// ceiling. Lower than `requested_priority` only if the request was clamped.
+    Priority priority = Priority::Normal;
 };
 
 /// The named steps of command processing, in the fixed order they run.

@@ -34,6 +34,14 @@ struct InstanceOptions {
     std::size_t workers = 0;
 };
 
+/// What a module is permitted to do in its instance, set by whoever spawns the instance.
+///
+/// For now only the highest priority the module may request.
+struct Manifest {
+    /// Requests above this are queued at this priority instead.
+    Priority priority_ceiling = Priority::Normal;
+};
+
 /// A module's view of the instance it is registered in: it registers observers and submits
 /// commands. Every command it submits is stamped with this module's name.
 ///
@@ -56,19 +64,25 @@ public:
     /// An accepted command waits in the instance's queue until a worker takes it. The payload
     /// is copied and conveyed to observers unchanged. A command with no matching observer is
     /// not an error. A command submitted while the instance is stopping is refused.
-    Submission submit(std::string_view path, std::span<const std::byte> payload);
+    ///
+    /// The command is queued at `priority`, clamped to this module's manifest ceiling; both
+    /// the request and the clamped priority appear in its metadata.
+    Submission submit(std::string_view path, std::span<const std::byte> payload,
+                      Priority priority = Priority::Normal);
 
 private:
     friend class Instance;
-    Module(Instance& instance, std::string name);
+    Module(Instance& instance, std::string name, Manifest manifest);
 
     Instance* instance_;
     std::string name_;
+    Manifest manifest_;
 };
 
 /// A running copy of the framework with its own set of registered modules.
 ///
-/// Submitted commands wait in a queue that worker threads take first-in-first-out. One worker
+/// Submitted commands wait in a queue that worker threads take highest priority first, and
+/// first-in-first-out within a priority. One worker
 /// runs one command's observers one after another, so concurrency is across commands only:
 /// observers and module state they share must be thread-safe.
 class Instance {
@@ -83,10 +97,11 @@ public:
     Instance(Instance&&) = delete;
     Instance& operator=(Instance&&) = delete;
 
-    /// Registers a module under `name` and returns its handle.
+    /// Registers a module under `name`, permitted what `manifest` allows, and returns its
+    /// handle. Without a manifest the module may request at most Normal priority.
     ///
     /// Throws std::invalid_argument if a module with that name is already registered.
-    Module add_module(std::string name);
+    Module add_module(std::string name, Manifest manifest = {});
 
     /// Blocks until the queue is empty and no worker is running a command.
     ///

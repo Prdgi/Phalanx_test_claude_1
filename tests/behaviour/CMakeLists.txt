@@ -19,3 +19,8 @@ add_executable(phalanx_behaviour_queue worker_queue_test.cpp)
 target_link_libraries(phalanx_behaviour_queue PRIVATE
   phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
 catch_discover_tests(phalanx_behaviour_queue)
+
+add_executable(phalanx_behaviour_priority priority_test.cpp)
+target_link_libraries(phalanx_behaviour_priority PRIVATE
+  phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
+catch_discover_tests(phalanx_behaviour_priority)
