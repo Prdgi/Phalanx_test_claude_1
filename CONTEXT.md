@@ -67,3 +67,7 @@ _Avoid_: Lock, channel, session
 **Host**:
 Whatever creates an instance, whether an executable, an embedding application or a parent instance, and takes part in it as a module.
 _Avoid_: Launcher, runtime, main
+
+**Diagnostic**:
+A command the framework submits itself under a reserved path prefix to report something it observed, such as a failure mark or a refused submission, so that ordinary observers can handle it.
+_Avoid_: Event, alert, log entry

@@ -44,8 +44,12 @@ TEST_CASE("the failure mark records which observer failed and why", "[failure]")
                  [](const phalanx::Command&) { throw std::runtime_error("bad payload"); });
 
     std::vector<phalanx::FailureMark> seen;
-    audit.observe(Stage::Conclude, "/",
-                  [&](const phalanx::Command& command) { seen = copy_of(command.failures); });
+    // A root observer also receives the failure diagnostic, so keep only the original's marks.
+    audit.observe(Stage::Conclude, "/", [&](const phalanx::Command& command) {
+        if (command.path == "/chat/say") {
+            seen = copy_of(command.failures);
+        }
+    });
 
     submit(instance, chat, "/chat/say");
 

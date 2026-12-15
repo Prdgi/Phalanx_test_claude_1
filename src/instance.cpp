@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include "diagnostics_payload.hpp"
+
 namespace phalanx {
 
 namespace {
@@ -235,28 +237,64 @@ struct Instance::Impl {
     Submission submit(std::string_view submitter, Priority ceiling, std::string_view path,
                       std::span<const std::byte> payload, Priority requested,
                       std::string_view serial_key) {
+        const Priority priority = std::min(requested, ceiling);
+        if (in_subtree(diagnostics_prefix, path)) {
+            {
+                const std::scoped_lock lock{queue_mutex};
+                if (stopping) {
+                    return refused(RefusalReason::Stopping);
+                }
+            }
+            emit(refusal_diagnostic_path,
+                 detail::refusal_payload(
+                     {std::string{submitter}, std::string{path}, RefusalReason::ReservedPath}),
+                 priority);
+            return refused(RefusalReason::ReservedPath);
+        }
         // Copy outside the lock; the framework owns the command's memory from here on.
         QueuedCommand command{std::string{path},
                               std::vector<std::byte>(payload.begin(), payload.end()),
                               std::string{submitter},
                               {},
                               requested,
-                              std::min(requested, ceiling),
+                              priority,
                               std::string{serial_key}};
-        Submission submission;
+        if (const auto id = enqueue(std::move(command))) {
+            return {SubmitOutcome::Accepted, *id};
+        }
+        return refused(RefusalReason::Stopping);
+    }
+
+    static Submission refused(RefusalReason reason) { return {SubmitOutcome::Refused, {}, reason}; }
+
+    /// Queues a diagnostic the framework submits itself, bypassing the reserved-prefix check.
+    /// Dropped if the instance is stopping.
+    void emit(std::string_view path, std::vector<std::byte> payload, Priority priority) {
+        enqueue({std::string{path},
+                 std::move(payload),
+                 std::string{framework_submitter},
+                 {},
+                 priority,
+                 priority,
+                 {}});
+    }
+
+    /// Stamps an id on `command` and queues it, or returns nothing if the instance is stopping.
+    std::optional<CommandId> enqueue(QueuedCommand command) {
+        CommandId id;
         {
             const std::scoped_lock lock{queue_mutex};
             if (stopping) {
-                return submission;
+                return std::nullopt;
             }
             // Stamped under the lock, so ids rise in queue order.
-            command.id = CommandId{++last_id};
-            submission = {SubmitOutcome::Accepted, command.id};
+            id = CommandId{++last_id};
+            command.id = id;
             queue.push(std::move(command));
             ++unfinished;
         }
         queue_ready.notify_one();
-        return submission;
+        return id;
     }
 
     /// A worker's loop: take the next command by priority and run it, until the instance stops.
@@ -296,10 +334,13 @@ struct Instance::Impl {
     }
 
     /// Runs one command's observers one after another, stage by stage.
-    void process(const QueuedCommand& queued) const {
+    void process(const QueuedCommand& queued) {
         const Metadata metadata{queued.id, queued.submitter, queued.requested_priority,
                                 queued.priority, queued.serial_key};
         std::vector<FailureMark> failures;
+        // A failure on a diagnostic is marked but not reported again, so a failing diagnostic
+        // observer cannot feed itself.
+        const bool reports_failures = !in_subtree(diagnostics_prefix, queued.path);
 
         // Each stage resolves its observers when it starts.
         for (const Stage stage : all_stages) {
@@ -307,6 +348,11 @@ struct Instance::Impl {
                 const Command command{queued.path, queued.payload, metadata, failures};
                 if (auto reason = run_observer(resolved.observer, command)) {
                     failures.push_back({resolved.module, stage, resolved.path, std::move(*reason)});
+                    if (reports_failures) {
+                        emit(failure_diagnostic_path,
+                             detail::failure_payload({queued.id, queued.path, failures.back()}),
+                             queued.priority);
+                    }
                 }
             }
         }
@@ -355,6 +401,9 @@ Instance::~Instance() {
 }
 
 Module Instance::add_module(std::string name, Manifest manifest) {
+    if (name == framework_submitter) {
+        throw std::invalid_argument("the module name '" + name + "' is reserved for the framework");
+    }
     const std::scoped_lock lock{impl_->registry_mutex};
     if (!impl_->module_names.insert(name).second) {
         throw std::invalid_argument("a module named '" + name +
