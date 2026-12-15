@@ -115,8 +115,9 @@ template <typename Module>
 void run_scores(phalanx::Instance& instance, Module& tally, Trace& trace) {
     for (const std::string_view score : {"7", "bad", "mark"}) {
         const auto submission = tally.submit("/score", bytes_of(score));
-        trace.add(std::string{"accepted "} + (submission.accepted() ? "yes" : "no"));
+        // Traced once idle: tracing straight after submit would race the worker's own lines.
         instance.wait_until_idle();
+        trace.add(std::string{"accepted "} + (submission.accepted() ? "yes" : "no"));
     }
 }
 
