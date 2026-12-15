@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "phalanx/command.hpp"
+#include "phalanx/diagnostics.hpp"
 
 namespace phalanx {
 
@@ -23,6 +24,8 @@ struct Submission {
     SubmitOutcome outcome = SubmitOutcome::Refused;
     /// The unique id stamped on the command. Meaningful only if the command was accepted.
     CommandId id{};
+    /// Why the command was refused. Meaningful only if it was refused.
+    RefusalReason reason = RefusalReason::Stopping;
 
     [[nodiscard]] bool accepted() const noexcept { return outcome == SubmitOutcome::Accepted; }
 };
@@ -63,7 +66,12 @@ public:
     ///
     /// An accepted command waits in the instance's queue until a worker takes it. The payload
     /// is copied and conveyed to observers unchanged. A command with no matching observer is
-    /// not an error. A command submitted while the instance is stopping is refused.
+    /// not an error.
+    ///
+    /// A command is refused if the instance is stopping, or if `path` is under the reserved
+    /// diagnostics prefix. Every refusal while the instance is running also emits a refusal
+    /// diagnostic; a refusal because the instance is stopping emits none, since nothing more
+    /// can be queued.
     ///
     /// The command is queued at `priority`, clamped to this module's manifest ceiling; both
     /// the request and the clamped priority appear in its metadata.
@@ -87,6 +95,11 @@ private:
 
 /// A running copy of the framework with its own set of registered modules.
 ///
+/// The framework emits its own diagnostic commands under the reserved diagnostics prefix: one
+/// for each failure mark and one for each refused submission. They are queued and observed
+/// like any other command, at the priority of the command they report on. A failure in an
+/// observer of a diagnostic is marked on that diagnostic but emits no further diagnostic.
+///
 /// Submitted commands wait in a queue that worker threads take highest priority first, and
 /// first-in-first-out within a priority, skipping any command whose serial key is held by a
 /// running command. One worker runs one command's observers one after another, so concurrency
@@ -106,7 +119,8 @@ public:
     /// Registers a module under `name`, permitted what `manifest` allows, and returns its
     /// handle. Without a manifest the module may request at most Normal priority.
     ///
-    /// Throws std::invalid_argument if a module with that name is already registered.
+    /// Throws std::invalid_argument if a module with that name is already registered, or if
+    /// the name is the framework's own submitter name.
     Module add_module(std::string name, Manifest manifest = {});
 
     /// Blocks until the queue is empty and no worker is running a command.
