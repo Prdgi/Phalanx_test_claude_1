@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "context_access.hpp"
 #include "diagnostics_payload.hpp"
 
 namespace phalanx {
@@ -376,7 +377,7 @@ struct Instance::Impl {
     void process(const QueuedCommand& queued) {
         const Metadata metadata{queued.id, queued.submitter, queued.requested_priority,
                                 queued.priority, queued.serial_key};
-        std::vector<FailureMark> failures;
+        Context context = detail::ContextAccess::create();
         // A failure on a diagnostic is marked but not reported again, so a failing diagnostic
         // observer cannot feed itself.
         const bool reports_failures = !in_subtree(diagnostics_prefix, queued.path);
@@ -384,14 +385,16 @@ struct Instance::Impl {
         // Each stage resolves its observers when it starts.
         for (const Stage stage : all_stages) {
             for (const auto& resolved : resolve(stage, queued.path)) {
-                const Command command{queued.path, queued.payload, metadata, failures};
+                detail::ContextAccess::set_writer(context, resolved.module);
+                const Command command{queued.path, queued.payload, metadata, context};
                 if (auto reason = run_observer(resolved.observer, command)) {
-                    failures.push_back({resolved.module, stage, resolved.path, std::move(*reason)});
+                    FailureMark mark{resolved.module, stage, resolved.path, std::move(*reason)};
                     if (reports_failures) {
                         emit(failure_diagnostic_path,
-                             detail::failure_payload({queued.id, queued.path, failures.back()}),
+                             detail::failure_payload({queued.id, queued.path, mark}),
                              queued.priority);
                     }
+                    detail::ContextAccess::add_failure(context, std::move(mark));
                 }
             }
         }

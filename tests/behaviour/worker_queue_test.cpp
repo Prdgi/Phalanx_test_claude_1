@@ -251,7 +251,7 @@ TEST_CASE("an observer that throws on a worker leaves a failure mark and the wor
     fragile.observe(Stage::Handle, "/job",
                     [](const phalanx::Command&) { throw std::runtime_error{"broken"}; });
     fragile.observe(Stage::Conclude, "/job", [&](const phalanx::Command& command) {
-        marks_seen.push_back(command.failures.size());
+        marks_seen.push_back(command.context.failures().size());
     });
 
     submit(fragile, "/job");

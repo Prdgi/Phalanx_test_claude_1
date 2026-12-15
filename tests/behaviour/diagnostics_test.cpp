@@ -199,7 +199,9 @@ TEST_CASE("a failing diagnostic observer is marked but emits no further diagnost
 
     std::vector<std::size_t> marks;
     log.observe(Stage::Conclude, std::string{phalanx::failure_diagnostic_path},
-                [&](const phalanx::Command& command) { marks.push_back(command.failures.size()); });
+                [&](const phalanx::Command& command) {
+                    marks.push_back(command.context.failures().size());
+                });
 
     chat.submit("/chat", no_payload());
     instance.wait_until_idle();
@@ -232,9 +234,24 @@ TEST_CASE("no module may take the framework's submitter name", "[diagnostics]") 
 }
 
 TEST_CASE("only the framework's diagnostics are read as diagnostics", "[diagnostics]") {
-    const phalanx::Metadata metadata{
-        .id = phalanx::CommandId{1}, .submitter = "someone", .serial_key = {}};
-    const phalanx::Command command{phalanx::failure_diagnostic_path, {}, metadata};
-    CHECK_FALSE(phalanx::read_failure_diagnostic(command).has_value());
-    CHECK_FALSE(phalanx::read_refusal_diagnostic(command).has_value());
+    phalanx::Instance instance;
+    auto someone = instance.add_module("someone");
+
+    // A command needs a context, which only the framework makes, so forge the diagnostic path
+    // and submitter inside an observer, reusing the real command's context.
+    bool read_failure = true;
+    bool read_refusal = true;
+    someone.observe(Stage::Handle, "/x", [&](const phalanx::Command& real) {
+        const phalanx::Metadata metadata{
+            .id = phalanx::CommandId{1}, .submitter = "someone", .serial_key = {}};
+        const phalanx::Command forged{phalanx::failure_diagnostic_path, {}, metadata, real.context};
+        read_failure = phalanx::read_failure_diagnostic(forged).has_value();
+        read_refusal = phalanx::read_refusal_diagnostic(forged).has_value();
+    });
+
+    someone.submit("/x", std::span<const std::byte>{});
+    instance.wait_until_idle();
+
+    CHECK_FALSE(read_failure);
+    CHECK_FALSE(read_refusal);
 }

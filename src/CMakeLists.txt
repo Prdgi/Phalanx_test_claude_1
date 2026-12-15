@@ -1,4 +1,4 @@
-add_library(phalanx STATIC version.cpp instance.cpp diagnostics.cpp)
+add_library(phalanx STATIC version.cpp instance.cpp diagnostics.cpp context.cpp)
 add_library(phalanx::phalanx ALIAS phalanx)
 
 target_include_directories(phalanx PUBLIC

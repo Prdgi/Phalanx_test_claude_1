@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -72,17 +73,83 @@ struct FailureMark {
     std::string reason;
 };
 
-/// A command as an observer sees it: a path, a payload, metadata and any failure marks.
+namespace detail {
+struct ContextAccess;
+} // namespace detail
+
+/// The entry name that, by convention, holds a command's main outcome.
+///
+/// The framework gives it no special treatment: each module writes its own `result`, and a
+/// reader names the module whose outcome it wants. Agreeing on the name lets modules find the
+/// outcome without knowing each other's entry names.
+inline constexpr std::string_view result_entry = "result";
+
+/// The shared store, separate from the read-only payload, that observers read and write while
+/// one command is processed.
+///
+/// Entries are named byte values, scoped by the module that wrote them: an entry is found by
+/// its writer's name and its own name, so two modules may each have an entry of the same name
+/// without touching each other's. Any observer can read any entry; only observers of the
+/// writing module can change it. The framework never interprets an entry's value.
+///
+/// The context also holds the command's failure marks, which only the framework records.
+///
+/// A context lives for one command and starts empty. Views it returns are valid only during
+/// the observer's call, and an entry view only until that entry is written again.
+class Context {
+public:
+    Context(const Context&) = delete;
+    Context& operator=(const Context&) = delete;
+    Context(Context&&) = delete;
+    Context& operator=(Context&&) = delete;
+    ~Context() = default;
+
+    /// Writes the entry `name` of the calling observer's module, replacing any earlier value.
+    ///
+    /// Throws std::invalid_argument if `name` is empty; like any exception an observer lets
+    /// escape, it becomes a failure mark.
+    void write(std::string_view name, std::span<const std::byte> value);
+
+    /// Writes `text` as the bytes of the entry `name`. See the other overload.
+    void write(std::string_view name, std::string_view text);
+
+    /// The value of the entry `name` written by `module`, or nothing if it has not written one.
+    [[nodiscard]] std::optional<std::span<const std::byte>> read(std::string_view module,
+                                                                 std::string_view name) const;
+
+    /// The failure marks recorded so far for this command, oldest first. An observer sees the
+    /// marks of every observer that ran before it, never its own.
+    [[nodiscard]] std::span<const FailureMark> failures() const noexcept { return failures_; }
+
+private:
+    friend struct detail::ContextAccess;
+    Context() = default;
+
+    struct Entry {
+        std::string module;
+        std::string name;
+        std::vector<std::byte> value;
+    };
+
+    [[nodiscard]] const Entry* find(std::string_view module, std::string_view name) const;
+
+    /// The module whose observer is running, which every write is scoped to.
+    std::string_view writer_;
+    std::vector<Entry> entries_;
+    std::vector<FailureMark> failures_;
+};
+
+/// A command as an observer sees it: a path, a read-only payload, metadata and the context.
 ///
 /// The framework owns the memory behind every view; the views are valid only during the
-/// observer's call. The framework never interprets the payload.
+/// observer's call. The framework never interprets the payload, and no observer can change it:
+/// data meant for later observers goes in the context.
 struct Command {
     std::string_view path;
     std::span<const std::byte> payload;
     const Metadata& metadata;
-    /// The failure marks recorded so far for this command, oldest first. An observer sees the
-    /// marks of every observer that ran before it, never its own.
-    std::span<const FailureMark> failures{};
+    /// The command's shared store, which writes as the observer's own module.
+    Context& context;
 };
 
 /// Optional ordering of an observer against other modules' observers in the same stage.
