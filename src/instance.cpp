@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <exception>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -18,6 +20,13 @@ struct Registration {
     std::string module;
     Observer observer;
     ObserverOrder order;
+};
+
+/// An observer resolved for one stage, with what a failure mark needs to name it.
+struct ResolvedObserver {
+    std::string module;
+    std::string path;
+    Observer observer;
 };
 
 constexpr std::array all_stages{Stage::Gate, Stage::Prepare, Stage::Handle, Stage::Conclude};
@@ -97,6 +106,9 @@ std::vector<const Registration*> order_tier(const std::vector<const Registration
 } // namespace
 
 struct Instance::Impl {
+    static constexpr std::string_view unknown_exception_reason =
+        "observer threw an exception that is not a std::exception";
+
     std::unordered_set<std::string> module_names;
     std::vector<Registration> registrations;
     std::uint64_t last_id = 0;
@@ -104,17 +116,18 @@ struct Instance::Impl {
     /// The observers for `path` in `stage`, in the order they run: shallower paths first, then
     /// run-before and run-after, then registration order. Copied, so an observer that
     /// registers while running cannot invalidate the list being walked.
-    std::vector<Observer> resolve(Stage stage, std::string_view path) const {
+    std::vector<ResolvedObserver> resolve(Stage stage, std::string_view path) const {
         std::map<std::size_t, std::vector<const Registration*>> tiers;
         for (const auto& registration : registrations) {
             if (registration.stage == stage && in_subtree(registration.path, path)) {
                 tiers[depth_of(registration.path)].push_back(&registration);
             }
         }
-        std::vector<Observer> observers;
+        std::vector<ResolvedObserver> observers;
         for (const auto& tier : tiers) {
             for (const Registration* registration : order_tier(tier.second)) {
-                observers.push_back(registration->observer);
+                observers.push_back(
+                    {registration->module, registration->path, registration->observer});
             }
         }
         return observers;
@@ -129,15 +142,32 @@ struct Instance::Impl {
         const std::vector<std::byte> owned_payload(payload.begin(), payload.end());
         const std::string owned_submitter{submitter};
         const Metadata metadata{id, owned_submitter};
-        const Command command{owned_path, owned_payload, metadata};
+        std::vector<FailureMark> failures;
 
         // Each stage resolves its observers when it starts.
         for (const Stage stage : all_stages) {
-            for (const auto& observer : resolve(stage, owned_path)) {
-                observer(command);
+            for (const auto& resolved : resolve(stage, owned_path)) {
+                const Command command{owned_path, owned_payload, metadata, failures};
+                if (auto reason = run_observer(resolved.observer, command)) {
+                    failures.push_back({resolved.module, stage, resolved.path, std::move(*reason)});
+                }
             }
         }
         return id;
+    }
+
+    /// Runs one observer. Returns why it failed, or nothing if it succeeded. No exception
+    /// escapes: observers cannot abort a command.
+    static std::optional<std::string> run_observer(const Observer& observer,
+                                                   const Command& command) {
+        try {
+            observer(command);
+            return std::nullopt;
+        } catch (const std::exception& error) {
+            return std::string{error.what()};
+        } catch (...) {
+            return std::string{unknown_exception_reason};
+        }
     }
 };
 

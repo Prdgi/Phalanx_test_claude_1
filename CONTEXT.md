@@ -40,6 +40,10 @@ _Avoid_: Phase, layer, step
 The shared store, separate from the payload, that observers read and write while a command is processed, carrying results and any failure mark to follow-on commands.
 _Avoid_: State, session, environment
 
+**Failure mark**:
+A record, kept with a command while it is processed, that one of its observers failed, naming that observer and why, so that later observers can check it.
+_Avoid_: Error, fault, exception
+
 **Manifest**:
 A module's declarative description of what it provides to the framework and what it is permitted to do, such as the highest priority it may request.
 _Avoid_: Config, descriptor, metadata
