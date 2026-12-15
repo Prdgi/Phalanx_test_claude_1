@@ -37,7 +37,7 @@ A named step of command processing, ordered by the framework, in which the obser
 _Avoid_: Phase, layer, step
 
 **Context**:
-The shared store, separate from the payload, that observers read and write while a command is processed, carrying results and any failure mark to follow-on commands.
+The shared store, separate from the payload, that observers read and write while a command is processed, carrying results and any failure mark to follow-on commands. Its entries are named and scoped by the module that wrote them, and only that module can change them; by convention the entry `result` holds the main outcome.
 _Avoid_: State, session, environment
 
 **Failure mark**:

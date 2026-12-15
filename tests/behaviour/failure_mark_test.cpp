@@ -47,7 +47,7 @@ TEST_CASE("the failure mark records which observer failed and why", "[failure]")
     // A root observer also receives the failure diagnostic, so keep only the original's marks.
     audit.observe(Stage::Conclude, "/", [&](const phalanx::Command& command) {
         if (command.path == "/chat/say") {
-            seen = copy_of(command.failures);
+            seen = copy_of(command.context.failures());
         }
     });
 
@@ -85,7 +85,7 @@ TEST_CASE("a later observer can read the failure mark, an earlier one cannot", "
 
     std::vector<std::size_t> marks_seen;
     auto count_marks = [&](const phalanx::Command& command) {
-        marks_seen.push_back(command.failures.size());
+        marks_seen.push_back(command.context.failures().size());
     };
     chat.observe(Stage::Gate, "/chat", count_marks);
     chat.observe(Stage::Handle, "/chat", [&](const phalanx::Command& command) {
@@ -113,8 +113,9 @@ TEST_CASE("failure marks accumulate in the order observers failed", "[failure]")
                    [](const phalanx::Command&) { throw std::runtime_error("handle"); });
 
     std::vector<phalanx::FailureMark> seen;
-    audit.observe(Stage::Conclude, "/x",
-                  [&](const phalanx::Command& command) { seen = copy_of(command.failures); });
+    audit.observe(Stage::Conclude, "/x", [&](const phalanx::Command& command) {
+        seen = copy_of(command.context.failures());
+    });
 
     submit(instance, first, "/x");
 
@@ -132,8 +133,9 @@ TEST_CASE("an exception that is not a std::exception is still caught and marked"
     chat.observe(Stage::Handle, "/chat", [](const phalanx::Command&) { throw 42; });
 
     std::vector<phalanx::FailureMark> seen;
-    chat.observe(Stage::Conclude, "/chat",
-                 [&](const phalanx::Command& command) { seen = copy_of(command.failures); });
+    chat.observe(Stage::Conclude, "/chat", [&](const phalanx::Command& command) {
+        seen = copy_of(command.context.failures());
+    });
 
     CHECK_NOTHROW(submit(instance, chat, "/chat"));
     REQUIRE(seen.size() == 1);
@@ -154,7 +156,7 @@ TEST_CASE("failure marks belong to one command and do not carry into the next", 
 
     std::vector<std::size_t> marks_seen;
     chat.observe(Stage::Conclude, "/chat", [&](const phalanx::Command& command) {
-        marks_seen.push_back(command.failures.size());
+        marks_seen.push_back(command.context.failures().size());
     });
 
     submit(instance, chat, "/chat");
