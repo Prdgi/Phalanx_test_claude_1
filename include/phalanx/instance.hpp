@@ -75,14 +75,53 @@ struct Manifest {
     Priority priority_ceiling = Priority::Normal;
 };
 
+class Module;
+
+/// What a module saves when it stops, handed back to its replacement on reload. The framework
+/// never interprets it.
+using ModuleState = std::vector<std::byte>;
+
+/// Everything the framework needs to start a module: who it is, what it may do, and its
+/// lifecycle hooks. Every hook is optional.
+///
+/// Hooks are called on the thread that starts, stops or reloads the module, never by a worker.
+/// There is no start-order guarantee between modules.
+struct ModuleDefinition {
+    /// Unique within the instance.
+    std::string name;
+    /// Free text the framework reports in module diagnostics but never compares.
+    std::string version{};
+    Manifest manifest{};
+    /// Called when the module starts: normally it registers its observers. If it throws, the
+    /// module is stopped again, without its stop hook, and the exception reaches the caller.
+    std::function<void(Module&)> start{};
+    /// Called when the module stops, after its observers are unregistered and none is still
+    /// running. Returns the state to keep; the module's handle can still submit until it
+    /// returns.
+    std::function<ModuleState(Module&)> stop{};
+    /// Called instead of start when this definition replaces a running module of the same
+    /// name, with the state the old version's stop hook returned. Without it, start is called
+    /// and the state is dropped.
+    std::function<void(Module&, std::span<const std::byte>)> reload{};
+};
+
+namespace detail {
+struct ModuleRecord;
+} // namespace detail
+
 /// A module's view of the instance it is registered in: it registers observers and submits
 /// commands. Every command it submits is stamped with this module's name.
 ///
+/// Handles are cheap to copy and all copies refer to one running module. Once the module
+/// stops, every copy is retired: submit() is refused as ModuleStopped and observe() throws.
 /// A module handle must not outlive its instance.
 class Module {
 public:
     /// The module's name, unique within its instance.
-    [[nodiscard]] std::string_view name() const noexcept { return name_; }
+    [[nodiscard]] std::string_view name() const noexcept;
+
+    /// The module's version, as its definition gave it.
+    [[nodiscard]] std::string_view version() const noexcept;
 
     /// Registers an observer, in `stage`, for commands on `path` or anywhere in its subtree.
     ///
@@ -90,6 +129,8 @@ public:
     /// `/chat/say` but not `/chatter`, and `/` receives every command. No segment is a pattern.
     /// Within a stage, observers on shallower paths run first; `order` then orders observers
     /// on paths of the same depth, and registration order settles the rest.
+    ///
+    /// Throws std::logic_error if the module has begun stopping.
     void observe(Stage stage, std::string path, Observer observer, ObserverOrder order = {});
 
     /// Submits a command and returns at once, without waiting for it to be processed.
@@ -98,11 +139,11 @@ public:
     /// is copied and conveyed to observers unchanged. A command with no matching observer is
     /// not an error.
     ///
-    /// A command is refused if the instance is stopping, if the queue is at its capacity, or if
-    /// `path` is under the reserved diagnostics prefix, checked in that order. A reserved-path
-    /// refusal also emits a refusal diagnostic. Refusals because the instance is stopping or
-    /// the queue is full emit none, since queuing a diagnostic would defeat the refusal; the
-    /// returned reason is the only report.
+    /// A command is refused if the module has stopped, if the instance is stopping, if the
+    /// queue is at its capacity, or if `path` is under the reserved diagnostics prefix, checked
+    /// in that order. A reserved-path refusal also emits a refusal diagnostic. The other
+    /// refusals emit none, since queuing a diagnostic would defeat the refusal; the returned
+    /// reason is the only report.
     ///
     /// The command is queued at `priority`, clamped to this module's manifest ceiling; both
     /// the request and the clamped priority appear in its metadata.
@@ -117,11 +158,10 @@ public:
 
 private:
     friend class Instance;
-    Module(Instance& instance, std::string name, Manifest manifest);
+    Module(Instance& instance, std::shared_ptr<detail::ModuleRecord> record);
 
     Instance* instance_;
-    std::string name_;
-    Manifest manifest_;
+    std::shared_ptr<detail::ModuleRecord> record_;
 };
 
 /// A running copy of the framework with its own set of registered modules.
@@ -146,12 +186,46 @@ public:
     Instance(Instance&&) = delete;
     Instance& operator=(Instance&&) = delete;
 
-    /// Registers a module under `name`, permitted what `manifest` allows, and returns its
-    /// handle. Without a manifest the module may request at most Normal priority.
+    /// Starts a module with no version and no hooks, under `name`, permitted what `manifest`
+    /// allows, and returns its handle. The same as start_module with only those two set.
     ///
     /// Throws std::invalid_argument if a module with that name is already registered, or if
     /// the name is the framework's own submitter name.
     Module add_module(std::string name, Manifest manifest = {});
+
+    /// Starts a module: registers its name, calls its start hook with its new handle, then
+    /// emits a module start diagnostic. Returns the handle. Without a manifest the module may
+    /// request at most Normal priority.
+    ///
+    /// Throws std::invalid_argument if a module with that name is already registered, or if
+    /// the name is the framework's own submitter name. Rethrows what the start hook throws,
+    /// after stopping the module again.
+    Module start_module(ModuleDefinition definition);
+
+    /// Stops the module `name` and returns the state its stop hook saved, or empty state
+    /// without a stop hook:
+    ///
+    /// 1. Unregisters its observers. A command already in a stage that resolved one of them,
+    ///    but has not reached it, gets an "observer unavailable" failure mark instead.
+    /// 2. Drains: waits until none of its observers is still running.
+    /// 3. Calls its stop hook.
+    /// 4. Retires its handles, frees its name and emits a module stop diagnostic.
+    ///
+    /// Commands the module submitted earlier stay queued. Throws std::invalid_argument if no
+    /// module of that name is running, and std::logic_error if called from one of that
+    /// module's own observers, which would wait on itself. Rethrows what the stop hook throws,
+    /// after finishing step 4.
+    ModuleState stop_module(std::string_view name);
+
+    /// Replaces the running module of the same name with `replacement`: stops the old one as
+    /// stop_module does, then starts the replacement as start_module does, calling its reload
+    /// hook with the saved state. The two versions never run at the same time; commands routed
+    /// between the stop and the start find no observer of that module.
+    ///
+    /// Throws std::invalid_argument if no module of that name is running, and std::logic_error
+    /// if called from one of its own observers. If either hook throws, the exception reaches
+    /// the caller and no version of the module is left running.
+    Module reload_module(ModuleDefinition replacement);
 
     /// Blocks until the queue is empty and no worker is running a command.
     ///
@@ -177,6 +251,11 @@ public:
 private:
     friend class Module;
     struct Impl;
+
+    /// Starts a module, calling its reload hook with `saved` if that is set.
+    Module start(const ModuleDefinition& definition, const ModuleState* saved);
+    ModuleState stop(std::string_view name, bool reload);
+
     std::unique_ptr<Impl> impl_;
 };
 

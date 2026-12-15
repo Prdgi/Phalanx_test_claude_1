@@ -22,7 +22,8 @@ namespace {
 constexpr std::array stage_names{std::string_view{"Gate"}, std::string_view{"Prepare"},
                                  std::string_view{"Handle"}, std::string_view{"Conclude"}};
 constexpr std::array refusal_names{std::string_view{"Stopping"}, std::string_view{"ReservedPath"},
-                                   std::string_view{"QueueFull"}};
+                                   std::string_view{"QueueFull"},
+                                   std::string_view{"ModuleStopped"}};
 
 class Writer {
 public:
@@ -126,6 +127,14 @@ std::vector<std::byte> refusal_payload(const RefusalDiagnostic& diagnostic) {
     return writer.bytes();
 }
 
+std::vector<std::byte> module_payload(const ModuleDiagnostic& diagnostic) {
+    Writer writer;
+    writer.field(diagnostic.module);
+    writer.field(diagnostic.version);
+    writer.field(diagnostic.reload ? "reload" : "");
+    return writer.bytes();
+}
+
 } // namespace detail
 
 std::optional<FailureDiagnostic> read_failure_diagnostic(const Command& command) {
@@ -155,6 +164,18 @@ std::optional<RefusalDiagnostic> read_refusal_diagnostic(const Command& command)
         return std::nullopt;
     }
     return RefusalDiagnostic{std::move((*fields)[0]), std::move((*fields)[1]), *reason};
+}
+
+std::optional<ModuleDiagnostic> read_module_diagnostic(const Command& command) {
+    auto fields = diagnostic_fields(command, module_start_diagnostic_path, 3);
+    if (!fields) {
+        fields = diagnostic_fields(command, module_stop_diagnostic_path, 3);
+    }
+    if (!fields || ((*fields)[2] != "reload" && !(*fields)[2].empty())) {
+        return std::nullopt;
+    }
+    return ModuleDiagnostic{std::move((*fields)[0]), std::move((*fields)[1]),
+                            (*fields)[2] == "reload"};
 }
 
 } // namespace phalanx

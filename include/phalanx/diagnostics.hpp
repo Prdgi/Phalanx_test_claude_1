@@ -21,14 +21,23 @@ inline constexpr std::string_view failure_diagnostic_path = "/phalanx/failure";
 /// The path of the diagnostic the framework emits when it refuses a submission.
 inline constexpr std::string_view refusal_diagnostic_path = "/phalanx/refusal";
 
+/// The path of the diagnostic the framework emits when a module starts, including the new
+/// version of a reloaded module.
+inline constexpr std::string_view module_start_diagnostic_path = "/phalanx/module/start";
+
+/// The path of the diagnostic the framework emits when a module stops, including the old
+/// version of a reloaded module.
+inline constexpr std::string_view module_stop_diagnostic_path = "/phalanx/module/stop";
+
 /// The submitter stamped on diagnostics. No module may be registered under this name.
 inline constexpr std::string_view framework_submitter = "phalanx";
 
 /// Why the framework refused a submitted command.
 enum class RefusalReason {
-    Stopping,     ///< The instance is stopping and accepts no new commands.
-    ReservedPath, ///< The path is under the reserved diagnostics prefix.
-    QueueFull,    ///< The queue already holds as many waiting commands as the instance allows.
+    Stopping,      ///< The instance is stopping and accepts no new commands.
+    ReservedPath,  ///< The path is under the reserved diagnostics prefix.
+    QueueFull,     ///< The queue already holds as many waiting commands as the instance allows.
+    ModuleStopped, ///< The submitting module has stopped; its handle submits nothing more.
 };
 
 /// What a failure diagnostic reports: one failure mark on one command.
@@ -50,6 +59,16 @@ struct RefusalDiagnostic {
     RefusalReason reason = RefusalReason::ReservedPath;
 };
 
+/// What a module start or stop diagnostic reports.
+struct ModuleDiagnostic {
+    /// The module's name.
+    std::string module;
+    /// The version of the module that started or stopped.
+    std::string version;
+    /// True if the start or stop was part of a reload.
+    bool reload = false;
+};
+
 /// Reads a failure diagnostic, or nothing if `command` is not one the framework emitted.
 ///
 /// The payload is text the framework writes; this is the supported way to read it.
@@ -57,5 +76,9 @@ struct RefusalDiagnostic {
 
 /// Reads a refusal diagnostic, or nothing if `command` is not one the framework emitted.
 [[nodiscard]] std::optional<RefusalDiagnostic> read_refusal_diagnostic(const Command& command);
+
+/// Reads a module start or stop diagnostic, or nothing if `command` is not one the framework
+/// emitted. Which of the two it is shows in the command's path.
+[[nodiscard]] std::optional<ModuleDiagnostic> read_module_diagnostic(const Command& command);
 
 } // namespace phalanx

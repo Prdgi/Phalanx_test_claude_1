@@ -98,6 +98,7 @@ TEST_CASE("a follow-on inherits the original's metadata and records its id", "[f
     auto host = instance.add_module("host", {.priority_ceiling = Priority::High});
     auto game = instance.add_module("game");
     auto audit = instance.add_module("audit");
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     std::vector<Seen> seen;
     game.observe(Stage::Handle, "/move", [](const phalanx::Command& command) {
@@ -263,6 +264,7 @@ TEST_CASE("a follow-on on the reserved diagnostics path is refused with a failur
 TEST_CASE("a follow-on is not refused by a full queue", "[follow-on]") {
     phalanx::Instance instance{{.workers = 1, .queue_capacity = 1}};
     auto game = instance.add_module("game");
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     bool filler_accepted = false;
     bool second_refused = false;

@@ -159,6 +159,7 @@ TEST_CASE("a command without a serial key runs beside a keyed one", "[serial-key
 TEST_CASE("commands sharing a serial key never overlap across many workers", "[serial-key]") {
     phalanx::Instance instance{{.workers = 4}};
     auto client = instance.add_module("client");
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     std::atomic<int> running{0};
     std::atomic<int> most_at_once{0};
@@ -219,6 +220,7 @@ TEST_CASE("serial keys do not change priority order", "[serial-key][priority]") 
 TEST_CASE("the serial key is visible in the command's metadata", "[serial-key][metadata]") {
     phalanx::Instance instance{{.workers = 1}};
     auto client = instance.add_module("client");
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     std::mutex mutex;
     std::vector<std::string> seen;

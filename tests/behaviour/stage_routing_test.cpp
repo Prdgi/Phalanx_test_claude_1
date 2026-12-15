@@ -46,6 +46,7 @@ TEST_CASE("an observer on a path receives commands for its whole subtree", "[rou
 TEST_CASE("an observer on the root path receives every command", "[routing]") {
     phalanx::Instance instance;
     auto audit = instance.add_module("audit");
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     RunLog log;
     audit.observe(Stage::Conclude, "/", log.record("root"));
@@ -116,6 +117,7 @@ TEST_CASE("stages run in the fixed order Gate, Prepare, Handle, Conclude", "[sta
 TEST_CASE("within a stage, ancestor observers run before descendant observers", "[stages]") {
     phalanx::Instance instance;
     auto chat = instance.add_module("chat");
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     RunLog log;
     // Registered deepest first on purpose.
@@ -132,6 +134,7 @@ TEST_CASE("within a stage, ancestor observers run before descendant observers", 
 TEST_CASE("stage order outranks path depth", "[stages]") {
     phalanx::Instance instance;
     auto chat = instance.add_module("chat");
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     RunLog log;
     chat.observe(Stage::Prepare, "/", log.record("Prepare at root"));

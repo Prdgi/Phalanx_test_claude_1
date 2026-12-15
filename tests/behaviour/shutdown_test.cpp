@@ -98,6 +98,7 @@ std::vector<std::string> paths_of(const std::vector<UnstartedCommand>& commands)
 TEST_CASE("a full queue refuses new submissions as queue full", "[shutdown][queue-full]") {
     phalanx::Instance instance{{.workers = 1, .queue_capacity = 1}};
     auto client = instance.add_module("client");
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     Signal started;
     Signal release;
@@ -124,6 +125,7 @@ TEST_CASE("a full queue refuses new submissions as queue full", "[shutdown][queu
 TEST_CASE("a queue-full refusal emits no refusal diagnostic", "[shutdown][queue-full]") {
     phalanx::Instance instance{{.workers = 1, .queue_capacity = 1}};
     auto client = instance.add_module("client");
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     Signal started;
     Signal release;
@@ -151,6 +153,7 @@ TEST_CASE("a full queue still takes the framework's failure diagnostics",
           "[shutdown][queue-full]") {
     phalanx::Instance instance{{.workers = 1, .queue_capacity = 1}};
     auto client = instance.add_module("client");
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     Signal started;
     Signal release;
@@ -176,6 +179,7 @@ TEST_CASE("stopping finishes the running command, then hands over the waiting on
           "[shutdown][handover]") {
     phalanx::Instance instance{{.workers = 1}};
     auto client = instance.add_module("client", {.priority_ceiling = Priority::High});
+    instance.wait_until_idle(); // Let the module start diagnostic pass.
 
     Log log;
     Signal started;
@@ -220,6 +224,7 @@ TEST_CASE("without a handover, stopping runs every waiting command first", "[shu
     {
         phalanx::Instance instance{{.workers = 2}};
         auto client = instance.add_module("client");
+        instance.wait_until_idle(); // Let the module start diagnostic pass.
 
         Signal started;
         Signal release;
