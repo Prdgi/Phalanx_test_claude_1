@@ -4,3 +4,8 @@ add_executable(phalanx_behaviour_commands command_submission_test.cpp)
 target_link_libraries(phalanx_behaviour_commands PRIVATE
   phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
 catch_discover_tests(phalanx_behaviour_commands)
+
+add_executable(phalanx_behaviour_stages stage_routing_test.cpp)
+target_link_libraries(phalanx_behaviour_stages PRIVATE
+  phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
+catch_discover_tests(phalanx_behaviour_stages)
