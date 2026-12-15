@@ -353,3 +353,55 @@ TEST_CASE("stopping with nothing waiting does not call the handover", "[shutdown
     instance.stop();
     CHECK(handovers == 0);
 }
+
+TEST_CASE("stopping calls each module's instance-stopping hook, newest first, before refusing",
+          "[shutdown][instance-stopping]") {
+    Log log;
+    phalanx::Instance instance{{.workers = 1}};
+    for (const std::string name : {"older", "newer"}) {
+        instance.start_module(
+            {.name = name, .instance_stopping = [&log, name](phalanx::Module& self) {
+                 const bool accepted = submit(self, "/probe").accepted();
+                 log.add(name + (accepted ? " accepted" : " refused"));
+             }});
+    }
+    instance.add_module("silent");
+    instance.wait_until_idle();
+
+    instance.stop();
+    instance.stop();
+
+    CHECK(log.entries() == std::vector<std::string>{"newer accepted", "older accepted"});
+}
+
+TEST_CASE("a module stopped earlier gets no instance-stopping call",
+          "[shutdown][instance-stopping]") {
+    Log log;
+    phalanx::Instance instance{{.workers = 1}};
+    instance.start_module(
+        {.name = "gone", .instance_stopping = [&log](phalanx::Module&) { log.add("gone"); }});
+    instance.stop_module("gone");
+
+    instance.stop();
+
+    CHECK(log.entries().empty());
+}
+
+TEST_CASE("a throwing instance-stopping hook still lets the instance stop, then reaches the caller",
+          "[shutdown][instance-stopping]") {
+    Log log;
+    phalanx::Instance instance{{.workers = 1}};
+    instance.start_module(
+        {.name = "calm", .instance_stopping = [&log](phalanx::Module&) { log.add("calm"); }});
+    auto failing =
+        instance.start_module({.name = "failing", .instance_stopping = [](phalanx::Module&) {
+                                   throw std::runtime_error("hook failed");
+                               }});
+
+    CHECK_THROWS_AS(instance.stop(), std::runtime_error);
+
+    CHECK(log.entries() == std::vector<std::string>{"calm"});
+    const auto after = submit(failing, "/late");
+    CHECK_FALSE(after.accepted());
+    CHECK(after.reason == RefusalReason::Stopping);
+}

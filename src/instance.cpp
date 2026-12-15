@@ -40,6 +40,9 @@ struct ModuleRecord {
     const std::string version;
     const Manifest manifest;
     std::function<ModuleState(Module&)> stop_hook;
+    std::function<void(Module&)> instance_stopping_hook;
+    /// Rises with each module started, so the instance can call hooks newest first.
+    std::uint64_t sequence = 0;
 
     std::mutex mutex;
     std::condition_variable drained;
@@ -246,6 +249,7 @@ struct Instance::Impl {
     std::map<std::string, std::shared_ptr<ModuleRecord>, std::less<>> modules;
     std::vector<Registration> registrations;
     std::uint64_t last_observer_id = 0;
+    std::uint64_t last_module_sequence = 0;
 
     // The queue and the count of commands not yet finished (queued plus running).
     std::mutex queue_mutex;
@@ -491,13 +495,15 @@ struct Instance::Impl {
         return stopping;
     }
 
-    /// Refuses new commands, lets every worker finish, then hands over what is still waiting.
-    /// See Instance::stop.
-    void stop() {
+    /// Announces the stop, refuses new commands, lets every worker finish, then hands over
+    /// what is still waiting. See Instance::stop. `announce` calls the modules'
+    /// instance_stopping hooks and returns the first exception one threw.
+    void stop(const std::function<std::exception_ptr()>& announce = {}) {
         const std::scoped_lock stop_lock{stop_mutex};
         if (stopped) {
             return;
         }
+        const std::exception_ptr hook_error = announce ? announce() : nullptr;
         {
             const std::scoped_lock lock{queue_mutex};
             stopping = true;
@@ -530,6 +536,9 @@ struct Instance::Impl {
         stopped = true;
         if (!unstarted.empty()) {
             receiver(std::move(unstarted));
+        }
+        if (hook_error) {
+            std::rethrow_exception(hook_error);
         }
     }
 
@@ -572,7 +581,9 @@ struct Instance::Impl {
         auto record = std::make_shared<ModuleRecord>(definition.name, definition.version,
                                                      definition.manifest);
         record->stop_hook = definition.stop;
+        record->instance_stopping_hook = definition.instance_stopping;
         const std::scoped_lock lock{registry_mutex};
+        record->sequence = ++last_module_sequence;
         if (!modules.try_emplace(definition.name, record).second) {
             throw std::invalid_argument("a module named '" + definition.name +
                                         "' is already registered in this instance");
@@ -648,7 +659,7 @@ Instance::Instance(InstanceOptions options) : impl_(std::make_unique<Impl>(optio
 // Stopped while impl_ is still whole, because a running observer may call back into it.
 Instance::~Instance() {
     try {
-        impl_->stop();
+        impl_->stop([this] { return announce_stopping(); });
     } catch (...) {
         // A destructor must not throw; the handover's failure has nowhere to go.
     }
@@ -660,7 +671,39 @@ void Instance::set_handover(Handover handover) {
 }
 
 void Instance::stop() {
-    impl_->stop();
+    impl_->stop([this] { return announce_stopping(); });
+}
+
+std::exception_ptr Instance::announce_stopping() {
+    std::vector<std::shared_ptr<detail::ModuleRecord>> announced;
+    {
+        const std::shared_lock lock{impl_->registry_mutex};
+        for (const auto& entry : impl_->modules) {
+            if (entry.second->instance_stopping_hook) {
+                announced.push_back(entry.second);
+            }
+        }
+    }
+    std::sort(announced.begin(), announced.end(),
+              [](const auto& left, const auto& right) { return left->sequence > right->sequence; });
+    std::exception_ptr first_error;
+    for (const auto& record : announced) {
+        {
+            const std::scoped_lock lock{record->mutex};
+            if (record->phase != detail::ModuleRecord::Phase::Running) {
+                continue;
+            }
+        }
+        try {
+            Module module{*this, record};
+            record->instance_stopping_hook(module);
+        } catch (...) {
+            if (!first_error) {
+                first_error = std::current_exception();
+            }
+        }
+    }
+    return first_error;
 }
 
 Module Instance::add_module(std::string name, Manifest manifest) {
@@ -736,8 +779,7 @@ std::string_view Module::version() const noexcept {
     return record_->version;
 }
 
-ObserverId Module::observe(Stage stage, std::string path, Observer observer,
-                           ObserverOrder order) {
+ObserverId Module::observe(Stage stage, std::string path, Observer observer, ObserverOrder order) {
     auto& impl = *instance_->impl_;
     const std::scoped_lock lock{impl.registry_mutex};
     {
@@ -756,7 +798,7 @@ ObserverId Module::observe(Stage stage, std::string path, Observer observer,
 
 ObserverId Module::observe(ObserverDeclaration declaration) {
     return observe(declaration.stage, std::move(declaration.path), std::move(declaration.observer),
-            std::move(declaration.order));
+                   std::move(declaration.order));
 }
 
 bool Module::unobserve(ObserverId id) {
