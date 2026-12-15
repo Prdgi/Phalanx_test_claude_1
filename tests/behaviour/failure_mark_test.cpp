@@ -12,8 +12,10 @@ namespace {
 
 using phalanx::Stage;
 
-void submit(phalanx::Module& module, std::string_view path) {
+// Submits and waits for the command to finish, so each test sees one command at a time.
+void submit(phalanx::Instance& instance, phalanx::Module& module, std::string_view path) {
     module.submit(path, std::span<const std::byte>{});
+    instance.wait_until_idle();
 }
 
 // Copies the marks an observer saw, because a command's views are only valid during the call.
@@ -30,7 +32,7 @@ TEST_CASE("an exception thrown by an observer does not escape the framework", "[
     chat.observe(Stage::Handle, "/chat",
                  [](const phalanx::Command&) { throw std::runtime_error("broken"); });
 
-    CHECK_NOTHROW(submit(chat, "/chat"));
+    CHECK_NOTHROW(submit(instance, chat, "/chat"));
 }
 
 TEST_CASE("the failure mark records which observer failed and why", "[failure]") {
@@ -45,7 +47,7 @@ TEST_CASE("the failure mark records which observer failed and why", "[failure]")
     audit.observe(Stage::Conclude, "/",
                   [&](const phalanx::Command& command) { seen = copy_of(command.failures); });
 
-    submit(chat, "/chat/say");
+    submit(instance, chat, "/chat/say");
 
     REQUIRE(seen.size() == 1);
     CHECK(seen[0].module == "chat");
@@ -68,7 +70,7 @@ TEST_CASE("remaining observers still run after one fails", "[failure]") {
     chat.observe(Stage::Conclude, "/chat",
                  [&](const phalanx::Command&) { ran.push_back("later stage"); });
 
-    submit(chat, "/chat");
+    submit(instance, chat, "/chat");
 
     CHECK(ran == std::vector<std::string>{"first", "second in stage", "later stage"});
 }
@@ -89,7 +91,7 @@ TEST_CASE("a later observer can read the failure mark, an earlier one cannot", "
     chat.observe(Stage::Handle, "/chat", count_marks);
     chat.observe(Stage::Conclude, "/chat", count_marks);
 
-    submit(chat, "/chat");
+    submit(instance, chat, "/chat");
 
     // Gate saw none; the failing observer did not see its own mark; both later ones saw it.
     CHECK(marks_seen == std::vector<std::size_t>{0, 0, 1, 1});
@@ -110,7 +112,7 @@ TEST_CASE("failure marks accumulate in the order observers failed", "[failure]")
     audit.observe(Stage::Conclude, "/x",
                   [&](const phalanx::Command& command) { seen = copy_of(command.failures); });
 
-    submit(first, "/x");
+    submit(instance, first, "/x");
 
     REQUIRE(seen.size() == 2);
     CHECK(seen[0].module == "first");
@@ -129,7 +131,7 @@ TEST_CASE("an exception that is not a std::exception is still caught and marked"
     chat.observe(Stage::Conclude, "/chat",
                  [&](const phalanx::Command& command) { seen = copy_of(command.failures); });
 
-    CHECK_NOTHROW(submit(chat, "/chat"));
+    CHECK_NOTHROW(submit(instance, chat, "/chat"));
     REQUIRE(seen.size() == 1);
     CHECK(seen[0].module == "chat");
     CHECK_FALSE(seen[0].reason.empty());
@@ -151,9 +153,9 @@ TEST_CASE("failure marks belong to one command and do not carry into the next", 
         marks_seen.push_back(command.failures.size());
     });
 
-    submit(chat, "/chat");
+    submit(instance, chat, "/chat");
     fail = false;
-    submit(chat, "/chat");
+    submit(instance, chat, "/chat");
 
     CHECK(marks_seen == std::vector<std::size_t>{1, 0});
 }
