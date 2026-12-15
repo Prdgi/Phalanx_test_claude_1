@@ -41,6 +41,10 @@ void Context::attach_follow_on(std::string_view path, std::string_view text) {
     attach_follow_on(path, std::as_bytes(std::span{text.data(), text.size()}));
 }
 
+void Context::mark_failure(std::string_view reason) {
+    marked_.emplace_back(reason);
+}
+
 std::optional<std::span<const std::byte>> Context::read(std::string_view module,
                                                         std::string_view name) const {
     if (const Entry* entry = find(module, name)) {

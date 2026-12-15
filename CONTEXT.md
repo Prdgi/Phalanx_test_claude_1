@@ -28,6 +28,10 @@ _Avoid_: Callback, response, reply
 A unit of functionality that provides one or more observers, and may pass commands into the framework. It has a name unique within its instance and a version, and the framework calls its hooks when it starts, stops and reloads. Stopping waits for its running observers to finish and keeps the state it saves; reloading replaces it with a new version that gets that state back, so two versions never run at once.
 _Avoid_: Plugin, component, extension, adaptor
 
+**Boundary version**:
+The version of the stable C surface a module was built against, which the module declares when it connects and the framework refuses if it does not support it. Compiled-in and loaded modules alike reach the framework through this surface, by way of a C++ wrapper.
+_Avoid_: ABI version, API level, plugin version
+
 **Core module**:
 A module that ships with the framework to provide its essential services, such as managing other modules.
 _Avoid_: Built-in, system module
@@ -41,7 +45,7 @@ The shared store, separate from the payload, that observers read and write while
 _Avoid_: State, session, environment
 
 **Failure mark**:
-A record, kept with a command while it is processed, that one of its observers failed, naming that observer and why, so that later observers can check it.
+A record, kept with a command while it is processed, that one of its observers failed, naming that observer and why, so that later observers can check it. An observer gets one by throwing or by marking its own failure.
 _Avoid_: Error, fault, exception
 
 **Manifest**:

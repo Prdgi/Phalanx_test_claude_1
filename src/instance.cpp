@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <exception>
@@ -60,12 +61,15 @@ thread_local const ModuleRecord* running_module = nullptr;
 constexpr std::string_view observer_unavailable_reason = "observer unavailable";
 
 struct Registration {
+    std::uint64_t id;
     Stage stage;
     std::string path;
     std::string module;
     Observer observer;
     ObserverOrder order;
     std::shared_ptr<ModuleRecord> record;
+    /// Cleared when the observer is unregistered, so a stage that already resolved it skips it.
+    std::shared_ptr<std::atomic<bool>> active;
 };
 
 /// A command the framework has accepted, holding its own copy of everything an observer sees.
@@ -145,6 +149,7 @@ struct ResolvedObserver {
     std::string path;
     Observer observer;
     std::shared_ptr<ModuleRecord> record;
+    std::shared_ptr<const std::atomic<bool>> active;
 };
 
 constexpr std::array all_stages{Stage::Gate, Stage::Prepare, Stage::Handle, Stage::Conclude};
@@ -240,6 +245,7 @@ struct Instance::Impl {
     mutable std::shared_mutex registry_mutex;
     std::map<std::string, std::shared_ptr<ModuleRecord>, std::less<>> modules;
     std::vector<Registration> registrations;
+    std::uint64_t last_observer_id = 0;
 
     // The queue and the count of commands not yet finished (queued plus running).
     std::mutex queue_mutex;
@@ -280,7 +286,8 @@ struct Instance::Impl {
         for (const auto& tier : tiers) {
             for (const Registration* registration : order_tier(tier.second)) {
                 observers.push_back({registration->module, registration->path,
-                                     registration->observer, registration->record});
+                                     registration->observer, registration->record,
+                                     registration->active});
             }
         }
         return observers;
@@ -431,8 +438,14 @@ struct Instance::Impl {
             for (const auto& resolved : resolve(stage, queued.path)) {
                 detail::ContextAccess::set_writer(*context, resolved.module);
                 const Command command{queued.path, queued.payload, metadata, *context};
-                if (auto reason = run_module_observer(resolved, command)) {
-                    FailureMark mark{resolved.module, stage, resolved.path, std::move(*reason)};
+                auto thrown = run_module_observer(resolved, command);
+                // Marks the observer made come first, then the one for what it threw.
+                auto reasons = detail::ContextAccess::take_marked(*context);
+                if (thrown) {
+                    reasons.push_back(std::move(*thrown));
+                }
+                for (auto& reason : reasons) {
+                    FailureMark mark{resolved.module, stage, resolved.path, std::move(reason)};
                     if (reports_failures) {
                         emit(failure_diagnostic_path,
                              detail::failure_payload({queued.id, queued.path, mark}),
@@ -532,7 +545,7 @@ struct Instance::Impl {
         ModuleRecord& record = *resolved.record;
         {
             const std::scoped_lock lock{record.mutex};
-            if (record.phase != ModuleRecord::Phase::Running) {
+            if (record.phase != ModuleRecord::Phase::Running || !resolved.active->load()) {
                 return std::string{observer_unavailable_reason};
             }
             ++record.in_flight;
@@ -723,8 +736,10 @@ std::string_view Module::version() const noexcept {
     return record_->version;
 }
 
-void Module::observe(Stage stage, std::string path, Observer observer, ObserverOrder order) {
-    const std::scoped_lock lock{instance_->impl_->registry_mutex};
+ObserverId Module::observe(Stage stage, std::string path, Observer observer,
+                           ObserverOrder order) {
+    auto& impl = *instance_->impl_;
+    const std::scoped_lock lock{impl.registry_mutex};
     {
         const std::scoped_lock record_lock{record_->mutex};
         if (record_->phase != detail::ModuleRecord::Phase::Running) {
@@ -732,13 +747,32 @@ void Module::observe(Stage stage, std::string path, Observer observer, ObserverO
                                    "' is stopping and cannot register observers");
         }
     }
-    instance_->impl_->registrations.push_back(
-        {stage, std::move(path), record_->name, std::move(observer), std::move(order), record_});
+    const ObserverId id{++impl.last_observer_id};
+    impl.registrations.push_back({id.value, stage, std::move(path), record_->name,
+                                  std::move(observer), std::move(order), record_,
+                                  std::make_shared<std::atomic<bool>>(true)});
+    return id;
 }
 
-void Module::observe(ObserverDeclaration declaration) {
-    observe(declaration.stage, std::move(declaration.path), std::move(declaration.observer),
+ObserverId Module::observe(ObserverDeclaration declaration) {
+    return observe(declaration.stage, std::move(declaration.path), std::move(declaration.observer),
             std::move(declaration.order));
+}
+
+bool Module::unobserve(ObserverId id) {
+    auto& impl = *instance_->impl_;
+    const std::scoped_lock lock{impl.registry_mutex};
+    const auto found =
+        std::find_if(impl.registrations.begin(), impl.registrations.end(),
+                     [&](const Registration& registration) {
+                         return registration.id == id.value && registration.record == record_;
+                     });
+    if (found == impl.registrations.end()) {
+        return false;
+    }
+    found->active->store(false);
+    impl.registrations.erase(found);
+    return true;
 }
 
 Submission Module::submit(std::string_view path, std::span<const std::byte> payload,
