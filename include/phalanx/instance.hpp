@@ -21,8 +21,13 @@ public:
     /// The module's name, unique within its instance.
     [[nodiscard]] std::string_view name() const noexcept { return name_; }
 
-    /// Registers an observer for commands whose path is exactly `path`, in `stage`.
-    void observe(Stage stage, std::string path, Observer observer);
+    /// Registers an observer, in `stage`, for commands on `path` or anywhere in its subtree.
+    ///
+    /// Paths match by whole literal segments: an observer on `/chat` receives `/chat` and
+    /// `/chat/say` but not `/chatter`, and `/` receives every command. No segment is a pattern.
+    /// Within a stage, observers on shallower paths run first; `order` then orders observers
+    /// on paths of the same depth, and registration order settles the rest.
+    void observe(Stage stage, std::string path, Observer observer, ObserverOrder order = {});
 
     /// Submits a command and returns the unique id the framework stamped on it.
     ///

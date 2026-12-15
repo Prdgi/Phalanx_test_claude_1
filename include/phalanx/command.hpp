@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <functional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace phalanx {
 
@@ -34,9 +36,26 @@ struct Command {
     const Metadata& metadata;
 };
 
-/// The named steps of command processing. Only Handle exists so far.
+/// The named steps of command processing, in the fixed order they run.
+///
+/// Every observer of one stage runs before any observer of the next. Modules cannot add stages.
 enum class Stage {
-    Handle,
+    Gate,     ///< Permission checks.
+    Prepare,  ///< Transforming the command.
+    Handle,   ///< The main work.
+    Conclude, ///< Logging and audit.
+};
+
+/// Optional ordering of an observer against other modules' observers in the same stage.
+///
+/// A constraint applies only between observers on paths of the same depth: stage order and
+/// path depth always decide first. A constraint naming a module with no observer in that tier
+/// is ignored. If constraints form a cycle, registration order breaks it.
+struct ObserverOrder {
+    /// Run before the observers of these modules.
+    std::vector<std::string> run_before{};
+    /// Run after the observers of these modules.
+    std::vector<std::string> run_after{};
 };
 
 /// A handler that a module registers with the framework to handle a command.
