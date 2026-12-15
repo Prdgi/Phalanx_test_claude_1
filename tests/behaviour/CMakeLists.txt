@@ -102,3 +102,21 @@ add_executable(phalanx_behaviour_instances instance_manager_test.cpp)
 target_link_libraries(phalanx_behaviour_instances PRIVATE
   phalanx::phalanx phalanx::instance_manager phalanx_warnings Catch2::Catch2WithMain)
 catch_discover_tests(phalanx_behaviour_instances)
+
+# Starting a first instance from a startup description, embedded and standalone, and the CLI
+# example module.
+add_executable(phalanx_behaviour_host host_test.cpp)
+target_link_libraries(phalanx_behaviour_host PRIVATE
+  phalanx::phalanx phalanx::host phalanx::instance_manager phalanx::cli_module phalanx_warnings
+  Catch2::Catch2WithMain)
+target_compile_definitions(phalanx_behaviour_host PRIVATE
+  SAMPLE_MODULE="$<TARGET_FILE:sample_module>")
+add_dependencies(phalanx_behaviour_host sample_module)
+catch_discover_tests(phalanx_behaviour_host)
+
+# The standalone executable reads its startup description from a file and takes commands on
+# standard input.
+add_test(NAME host_executable_runs_commands_from_the_command_line
+  COMMAND ${CMAKE_COMMAND} -DHOST=$<TARGET_FILE:phalanx_host_executable>
+    -DSAMPLE_MODULE=$<TARGET_FILE:sample_module> -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/host_executable.cmake)

@@ -197,3 +197,38 @@ TEST_CASE("the context belongs to one command and starts empty for the next", "[
 
     CHECK(present == std::vector<bool>{true, false});
 }
+
+TEST_CASE("a reader can find every module that wrote an entry of one name", "[context]") {
+    phalanx::Instance instance;
+    auto rules = instance.add_module("rules");
+    auto scores = instance.add_module("scores");
+    auto reader = instance.add_module("reader");
+
+    rules.observe(Stage::Handle, "/turn", [](const phalanx::Command& command) {
+        command.context.write(phalanx::result_entry, "legal");
+        command.context.write("note", "checked");
+    });
+    scores.observe(Stage::Handle, "/turn", [](const phalanx::Command& command) {
+        command.context.write(phalanx::result_entry, "10");
+    });
+    // Rewriting an entry keeps the module's place.
+    rules.observe(Stage::Handle, "/turn", [](const phalanx::Command& command) {
+        command.context.write(phalanx::result_entry, "still legal");
+    });
+
+    std::vector<std::string> writers;
+    std::vector<std::string> nobody;
+    reader.observe(Stage::Conclude, "/turn", [&](const phalanx::Command& command) {
+        for (const auto module : command.context.writers(phalanx::result_entry)) {
+            writers.emplace_back(module);
+        }
+        for (const auto module : command.context.writers("missing")) {
+            nobody.emplace_back(module);
+        }
+    });
+
+    submit(instance, reader, "/turn");
+
+    CHECK(writers == std::vector<std::string>{"rules", "scores"});
+    CHECK(nobody.empty());
+}
