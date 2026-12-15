@@ -424,7 +424,9 @@ struct Instance::Impl {
         // observer cannot feed itself.
         const bool reports_failures = !in_subtree(diagnostics_prefix, queued.path);
 
-        // Each stage resolves its observers when it starts.
+        // Each stage resolves its observers when it starts: an observer registered mid-command
+        // joins from the next stage, and one whose module stops before it runs is marked
+        // unavailable. A stage runs only its own observers, so none already run is rerun.
         for (const Stage stage : all_stages) {
             for (const auto& resolved : resolve(stage, queued.path)) {
                 detail::ContextAccess::set_writer(*context, resolved.module);
@@ -668,6 +670,9 @@ Module Instance::reload_module(ModuleDefinition replacement) {
 Module Instance::start(const ModuleDefinition& definition, const ModuleState* saved) {
     Module module{*this, impl_->register_module(definition)};
     try {
+        for (const ObserverDeclaration& declaration : definition.observers) {
+            module.observe(declaration);
+        }
         if (saved != nullptr && definition.reload) {
             definition.reload(module, *saved);
         } else if (definition.start) {
@@ -729,6 +734,11 @@ void Module::observe(Stage stage, std::string path, Observer observer, ObserverO
     }
     instance_->impl_->registrations.push_back(
         {stage, std::move(path), record_->name, std::move(observer), std::move(order), record_});
+}
+
+void Module::observe(ObserverDeclaration declaration) {
+    observe(declaration.stage, std::move(declaration.path), std::move(declaration.observer),
+            std::move(declaration.order));
 }
 
 Submission Module::submit(std::string_view path, std::span<const std::byte> payload,

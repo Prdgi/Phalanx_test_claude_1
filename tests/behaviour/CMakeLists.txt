@@ -54,3 +54,8 @@ add_executable(phalanx_behaviour_modules module_lifecycle_test.cpp)
 target_link_libraries(phalanx_behaviour_modules PRIVATE
   phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
 catch_discover_tests(phalanx_behaviour_modules)
+
+add_executable(phalanx_behaviour_observers observer_declaration_test.cpp)
+target_link_libraries(phalanx_behaviour_observers PRIVATE
+  phalanx::phalanx phalanx_warnings Catch2::Catch2WithMain)
+catch_discover_tests(phalanx_behaviour_observers)

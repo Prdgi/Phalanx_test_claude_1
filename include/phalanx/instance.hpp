@@ -77,6 +77,19 @@ struct Manifest {
 
 class Module;
 
+/// An observer declared as plain data: the stage it runs in, the path whose subtree it
+/// receives, its optional ordering against other modules, and the handler itself.
+///
+/// Compiled-in modules list their declarations in code; modules loaded later will read the
+/// same fields from their manifest. Registering a declaration is the same as calling
+/// Module::observe with its fields.
+struct ObserverDeclaration {
+    Stage stage = Stage::Handle;
+    std::string path{};
+    Observer observer{};
+    ObserverOrder order{};
+};
+
 /// What a module saves when it stops, handed back to its replacement on reload. The framework
 /// never interprets it.
 using ModuleState = std::vector<std::byte>;
@@ -92,7 +105,10 @@ struct ModuleDefinition {
     /// Free text the framework reports in module diagnostics but never compares.
     std::string version{};
     Manifest manifest{};
-    /// Called when the module starts: normally it registers its observers. If it throws, the
+    /// Observers registered when the module starts or reloads, in this order, before its
+    /// start or reload hook runs.
+    std::vector<ObserverDeclaration> observers{};
+    /// Called when the module starts. It may register further observers. If it throws, the
     /// module is stopped again, without its stop hook, and the exception reaches the caller.
     std::function<void(Module&)> start{};
     /// Called when the module stops, after its observers are unregistered and none is still
@@ -131,7 +147,14 @@ public:
     /// on paths of the same depth, and registration order settles the rest.
     ///
     /// Throws std::logic_error if the module has begun stopping.
+    ///
+    /// Each stage of a command resolves its observers when the stage starts, so an observer
+    /// registered while a command is being processed takes part from that command's next
+    /// stage, never the stage already running.
     void observe(Stage stage, std::string path, Observer observer, ObserverOrder order = {});
+
+    /// Registers the observer `declaration` describes. See the other overload.
+    void observe(ObserverDeclaration declaration);
 
     /// Submits a command and returns at once, without waiting for it to be processed.
     ///
@@ -193,9 +216,9 @@ public:
     /// the name is the framework's own submitter name.
     Module add_module(std::string name, Manifest manifest = {});
 
-    /// Starts a module: registers its name, calls its start hook with its new handle, then
-    /// emits a module start diagnostic. Returns the handle. Without a manifest the module may
-    /// request at most Normal priority.
+    /// Starts a module: registers its name and its declared observers, calls its start hook
+    /// with its new handle, then emits a module start diagnostic. Returns the handle. Without a
+    /// manifest the module may request at most Normal priority.
     ///
     /// Throws std::invalid_argument if a module with that name is already registered, or if
     /// the name is the framework's own submitter name. Rethrows what the start hook throws,
