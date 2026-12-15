@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -46,7 +47,18 @@ struct Metadata {
     /// The serial key the submitter set, or empty for none. Commands sharing a key never run
     /// at the same time.
     std::string_view serial_key;
+    /// The id of the original command this follow-on was attached to, or nothing if a module
+    /// submitted it.
+    std::optional<CommandId> follows;
+    /// How many follow-ons separate this command from the submitted command that began its
+    /// chain: zero for a submitted command, one for its follow-ons, and so on.
+    std::size_t follow_on_depth = 0;
 };
+
+/// The most follow-ons one chain may hold. A command at this depth cannot attach another.
+///
+/// Fixed for now; cycle detection for follow-on chains is deferred.
+inline constexpr std::size_t follow_on_depth_limit = 16;
 
 /// The named steps of command processing, in the fixed order they run.
 ///
@@ -94,6 +106,11 @@ inline constexpr std::string_view result_entry = "result";
 ///
 /// The context also holds the command's failure marks, which only the framework records.
 ///
+/// An observer may attach follow-on commands through the context. Each is queued once, after
+/// the command's Conclude stage. A follow-on's own context starts empty, and original() gives
+/// a read-only copy of the original command's context: its entries and failure marks as they
+/// stood when its stages finished.
+///
 /// A context lives for one command and starts empty. Views it returns are valid only during
 /// the observer's call, and an entry view only until that entry is written again.
 class Context {
@@ -121,9 +138,36 @@ public:
     /// marks of every observer that ran before it, never its own.
     [[nodiscard]] std::span<const FailureMark> failures() const noexcept { return failures_; }
 
+    /// Attaches a follow-on command on `path`, carrying a copy of `payload`.
+    ///
+    /// The follow-on is queued once, after this command's Conclude stage, at this command's
+    /// priority and with its serial key. Its submitter is the calling observer's module, and
+    /// its metadata records this command's id. Follow-ons attached by several observers are
+    /// queued in the order they were attached; a follow-on stays attached even if its observer
+    /// later throws. Follow-ons are never refused for a full queue or a stopping instance,
+    /// since they finish the work of a command already accepted.
+    ///
+    /// Throws std::invalid_argument if `path` is under the reserved diagnostics prefix, and
+    /// std::length_error if this command is already at follow_on_depth_limit. Like any
+    /// exception an observer lets escape, either becomes a failure mark.
+    void attach_follow_on(std::string_view path, std::span<const std::byte> payload);
+
+    /// Attaches a follow-on carrying `text` as its payload. See the other overload.
+    void attach_follow_on(std::string_view path, std::string_view text);
+
+    /// A read-only copy of the original command's context if this command is a follow-on, or
+    /// null if a module submitted it. Valid only during the observer's call.
+    [[nodiscard]] const Context* original() const noexcept { return original_.get(); }
+
 private:
     friend struct detail::ContextAccess;
     Context() = default;
+
+    struct FollowOn {
+        std::string module;
+        std::string path;
+        std::vector<std::byte> payload;
+    };
 
     struct Entry {
         std::string module;
@@ -137,6 +181,11 @@ private:
     std::string_view writer_;
     std::vector<Entry> entries_;
     std::vector<FailureMark> failures_;
+    /// Follow-ons attached so far, in attach order, queued once the command's stages finish.
+    std::vector<FollowOn> follow_ons_;
+    /// The depth of the command this context belongs to; see Metadata::follow_on_depth.
+    std::size_t depth_ = 0;
+    std::shared_ptr<const Context> original_;
 };
 
 /// A command as an observer sees it: a path, a read-only payload, metadata and the context.

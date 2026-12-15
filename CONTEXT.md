@@ -21,7 +21,7 @@ A handler that a module registers with the framework to handle a command.
 _Avoid_: Handler, listener, service
 
 **Follow-on command**:
-A command queued with an original command so that a reply or result is routed back as a new command.
+A command an observer attaches to the original command it is processing, queued once after the original's stages finish, so that a reply or result is routed on as a new command. It inherits the original's metadata, records the original's id, and carries a read-only copy of the original's context. A fixed depth limit stops runaway chains.
 _Avoid_: Callback, response, reply
 
 **Module**:

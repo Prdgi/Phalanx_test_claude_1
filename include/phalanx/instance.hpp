@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -55,6 +56,11 @@ struct UnstartedCommand {
     Priority requested_priority = Priority::Normal;
     Priority priority = Priority::Normal;
     std::string serial_key;
+    /// The id of the original command, if this is a follow-on.
+    std::optional<CommandId> follows;
+    std::size_t follow_on_depth = 0;
+    /// A read-only copy of the original command's context, if this is a follow-on.
+    std::shared_ptr<const Context> original_context;
 };
 
 /// Receives the commands still waiting when an instance stops, in the order workers would have

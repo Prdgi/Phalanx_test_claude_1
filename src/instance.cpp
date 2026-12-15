@@ -6,6 +6,7 @@
 #include <deque>
 #include <exception>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -17,6 +18,7 @@
 
 #include "context_access.hpp"
 #include "diagnostics_payload.hpp"
+#include "path.hpp"
 
 namespace phalanx {
 
@@ -39,6 +41,10 @@ struct QueuedCommand {
     Priority requested_priority = Priority::Normal;
     Priority priority = Priority::Normal;
     std::string serial_key;
+    std::optional<CommandId> follows;
+    std::size_t follow_on_depth = 0;
+    /// A read-only copy of the original command's context, for a follow-on.
+    std::shared_ptr<const Context> original_context;
 };
 
 constexpr std::size_t priority_count = static_cast<std::size_t>(Priority::Immediate) + 1;
@@ -106,17 +112,7 @@ struct ResolvedObserver {
 
 constexpr std::array all_stages{Stage::Gate, Stage::Prepare, Stage::Handle, Stage::Conclude};
 
-/// True if an observer on `observed` receives a command on `path`: the same path, or one in its
-/// subtree, compared by whole literal segments.
-bool in_subtree(std::string_view observed, std::string_view path) {
-    if (observed == "/") {
-        return true;
-    }
-    if (!path.starts_with(observed)) {
-        return false;
-    }
-    return path.size() == observed.size() || path[observed.size()] == '/';
-}
+using detail::in_subtree;
 
 /// The number of segments in a path; the root `/` has none.
 std::size_t depth_of(std::string_view path) {
@@ -277,7 +273,10 @@ struct Instance::Impl {
                               {},
                               requested,
                               priority,
-                              std::string{serial_key}};
+                              std::string{serial_key},
+                              {},
+                              0,
+                              {}};
         CommandId id;
         {
             const std::scoped_lock lock{queue_mutex};
@@ -316,6 +315,9 @@ struct Instance::Impl {
                   {},
                   priority,
                   priority,
+                  {},
+                  {},
+                  0,
                   {}});
         }
         queue_ready.notify_one();
@@ -373,11 +375,14 @@ struct Instance::Impl {
         }
     }
 
-    /// Runs one command's observers one after another, stage by stage.
+    /// Runs one command's observers one after another, stage by stage, then queues the
+    /// follow-ons they attached.
     void process(const QueuedCommand& queued) {
-        const Metadata metadata{queued.id, queued.submitter, queued.requested_priority,
-                                queued.priority, queued.serial_key};
-        Context context = detail::ContextAccess::create();
+        const Metadata metadata{
+            queued.id,         queued.submitter, queued.requested_priority, queued.priority,
+            queued.serial_key, queued.follows,   queued.follow_on_depth};
+        const std::shared_ptr<Context> context =
+            detail::ContextAccess::create(queued.follow_on_depth, queued.original_context);
         // A failure on a diagnostic is marked but not reported again, so a failing diagnostic
         // observer cannot feed itself.
         const bool reports_failures = !in_subtree(diagnostics_prefix, queued.path);
@@ -385,8 +390,8 @@ struct Instance::Impl {
         // Each stage resolves its observers when it starts.
         for (const Stage stage : all_stages) {
             for (const auto& resolved : resolve(stage, queued.path)) {
-                detail::ContextAccess::set_writer(context, resolved.module);
-                const Command command{queued.path, queued.payload, metadata, context};
+                detail::ContextAccess::set_writer(*context, resolved.module);
+                const Command command{queued.path, queued.payload, metadata, *context};
                 if (auto reason = run_observer(resolved.observer, command)) {
                     FailureMark mark{resolved.module, stage, resolved.path, std::move(*reason)};
                     if (reports_failures) {
@@ -394,10 +399,39 @@ struct Instance::Impl {
                              detail::failure_payload({queued.id, queued.path, mark}),
                              queued.priority);
                     }
-                    detail::ContextAccess::add_failure(context, std::move(mark));
+                    detail::ContextAccess::add_failure(*context, std::move(mark));
                 }
             }
         }
+        queue_follow_ons(queued, context);
+    }
+
+    /// Queues the follow-ons attached to `original`, in attach order, once its stages have
+    /// finished. Each shares one read-only copy of the original's context: nothing writes to
+    /// it from here on. Like diagnostics, they bypass the queue's capacity and are queued even
+    /// while the instance stops, because they finish the work of an accepted command.
+    void queue_follow_ons(const QueuedCommand& original, const std::shared_ptr<Context>& context) {
+        auto follow_ons = detail::ContextAccess::take_follow_ons(*context);
+        if (follow_ons.empty()) {
+            return;
+        }
+        const std::shared_ptr<const Context> frozen = context;
+        {
+            const std::scoped_lock lock{queue_mutex};
+            for (auto& follow_on : follow_ons) {
+                push({std::move(follow_on.path),
+                      std::move(follow_on.payload),
+                      std::move(follow_on.module),
+                      {},
+                      original.requested_priority,
+                      original.priority,
+                      original.serial_key,
+                      original.id,
+                      original.follow_on_depth + 1,
+                      frozen});
+            }
+        }
+        queue_ready.notify_all();
     }
 
     [[nodiscard]] bool draining() {
@@ -434,7 +468,8 @@ struct Instance::Impl {
                 unstarted.push_back({std::move(command.path), std::move(command.payload),
                                      command.id, std::move(command.submitter),
                                      command.requested_priority, command.priority,
-                                     std::move(command.serial_key)});
+                                     std::move(command.serial_key), command.follows,
+                                     command.follow_on_depth, std::move(command.original_context)});
             }
             unfinished = 0;
             receiver = handover;

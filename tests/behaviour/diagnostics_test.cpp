@@ -242,8 +242,11 @@ TEST_CASE("only the framework's diagnostics are read as diagnostics", "[diagnost
     bool read_failure = true;
     bool read_refusal = true;
     someone.observe(Stage::Handle, "/x", [&](const phalanx::Command& real) {
-        const phalanx::Metadata metadata{
-            .id = phalanx::CommandId{1}, .submitter = "someone", .serial_key = {}};
+        const phalanx::Metadata metadata{.id = phalanx::CommandId{1},
+                                         .submitter = "someone",
+                                         .serial_key = {},
+                                         .follows = {},
+                                         .follow_on_depth = 0};
         const phalanx::Command forged{phalanx::failure_diagnostic_path, {}, metadata, real.context};
         read_failure = phalanx::read_failure_diagnostic(forged).has_value();
         read_refusal = phalanx::read_refusal_diagnostic(forged).has_value();
