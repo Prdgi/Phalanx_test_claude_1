@@ -71,3 +71,7 @@ _Avoid_: Launcher, runtime, main
 **Diagnostic**:
 A command the framework submits itself under a reserved path prefix to report something it observed, such as a failure mark or a refused submission, so that ordinary observers can handle it.
 _Avoid_: Event, alert, log entry
+
+**Handover**:
+The commands still waiting when an instance stops, which it gives to a core module to persist or drop instead of running them, so that no accepted command is lost.
+_Avoid_: Leftovers, backlog, dead letters
