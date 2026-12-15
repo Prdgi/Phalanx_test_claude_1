@@ -197,6 +197,47 @@ typedef struct phalanx_api {
     phalanx_string (*last_error)(void);
 } phalanx_api;
 
+/* Loadable modules.
+ *
+ * A module built as a shared library exports one function, named PHALANX_MANIFEST_SYMBOL, that
+ * returns its manifest: what the module provides. The loader, not the library, decides what
+ * the module is permitted to do, such as its priority ceiling.
+ *
+ * boundary_version is the first member of phalanx_manifest in every boundary version, so a
+ * loader can read it before trusting the rest of the layout, and refuses a library built for a
+ * version it does not support without reading further.
+ *
+ * The manifest and everything it points to must stay valid while the library is loaded. The
+ * loader keeps the library loaded until the framework has released every observer it
+ * registered from the manifest. */
+
+/* The name of the function a loadable module exports. */
+#define PHALANX_MANIFEST_SYMBOL "phalanx_module_manifest"
+
+/* Marks the manifest function for export from a shared library. */
+#if defined(_WIN32)
+#define PHALANX_EXPORT __declspec(dllexport)
+#elif defined(__GNUC__)
+#define PHALANX_EXPORT __attribute__((visibility("default")))
+#else
+#define PHALANX_EXPORT
+#endif
+
+/* What a loadable module provides. */
+typedef struct phalanx_manifest {
+    uint32_t boundary_version; /* PHALANX_BOUNDARY_VERSION as the module read it. Always first. */
+    phalanx_string name;       /* Unique within the instance; not empty. */
+    phalanx_string version;    /* Free text. */
+    /* Called once the module is accepted, before its observers are registered, with the table
+     * its observers use for the command surface. May be null. */
+    void (*connect)(const phalanx_api* api);
+    const phalanx_observer* observers; /* Registered in this order. */
+    size_t observer_count;
+} phalanx_manifest;
+
+/* The type of the exported manifest function. */
+typedef const phalanx_manifest* (*phalanx_manifest_fn)(void);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
